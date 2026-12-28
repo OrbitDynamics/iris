@@ -222,6 +222,7 @@ fn restart_backend(mut st: State, idx: u64) -> bool needs { std.sys.Process } {
  st.backends[idx].tools.clear()
  st.backends[idx].names.clear()
  std.sys.Process.kill(pid.to_u64(), 9) catch { e => () }
+ let _ = std.sys.IoChild.wait_within(mut st.backends[idx].child, 1000000000u64) ?? .None
  if start_backend(cfg, st.timeout_ns) is .Some(made) {
   st.backends.push(move made)
   return true
