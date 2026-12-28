@@ -6,7 +6,7 @@
 <title>iris — one endpoint. every MCP server.</title>
 <meta name="description" content="Iris is a tiny MCP host written in Blood: it spawns your stdio MCP servers and serves every tool behind one HTTP endpoint.">
 <meta property="og:title" content="iris — one endpoint. every MCP server.">
-<meta property="og:description" content="A tiny MCP host written in Blood. ~0.9 MB binary, ~3 MB RSS, zero runtime dependencies.">
+<meta property="og:description" content="A tiny MCP host written in Blood. ~1.2 MB binary, ~3 MB RSS, zero runtime dependencies.">
 <meta property="og:image" content="https://orbitdynamics.github.io/iris/assets/banner.png">
 <meta property="og:url" content="https://orbitdynamics.github.io/iris/">
 <meta name="twitter:card" content="summary_large_image">
@@ -173,7 +173,7 @@ footer{ border-top:1px solid var(--line); padding:44px 0 56px; }
       <a class="btn ghost" href="https://github.com/OrbitDynamics/iris">GitHub ↗</a>
     </div>
     <div class="stats">
-      <div class="stat hot"><b>~0.9 MB</b><span>binary</span></div>
+      <div class="stat hot"><b>~1.2 MB</b><span>binary</span></div>
       <div class="stat"><b>~3 MB</b><span>rss</span></div>
       <div class="stat"><b>1</b><span>endpoint</span></div>
       <div class="stat"><b>0</b><span>runtime deps</span></div>
@@ -252,7 +252,7 @@ footer{ border-top:1px solid var(--line); padding:44px 0 56px; }
     <div class="codewrap">
       <pre class="code" id="c1"><span class="c"># build</span>
 blood pkg lock
-blood build            <span class="c"># → ./iris (~0.9 MB)</span>
+blood build            <span class="c"># → ./iris (~1.2 MB)</span>
 
 <span class="c"># configure and run</span>
 cp iris.example.json iris.json
@@ -294,7 +294,7 @@ curl -s http://127.0.0.1:8796/mcp -H <span class="p">'Content-Type: application/
         <h3>Limitations (alpha)</h3>
         <ul>
           <li><b>Stateless.</b> No <code>Mcp-Session-Id</code>, no SSE. Works with clients that treat the server as stateless.</li>
-          <li><b>Serialized calls.</b> One slow tool delays the rest (hung backends are killed after <code>timeout_ms</code> and restarted).</li>
+          <li><b>One call at a time per backend.</b> Calls to the same backend queue over its stdio stream; other backends and <code>tools/list</code> keep answering on the worker pool (hung backends are killed after <code>timeout_ms</code> and restarted).</li>
           <li><b>No name-collision handling</b> between backends.</li>
           <li><b>No auth.</b> Loopback by default; <code>"bind": "any"</code> exposes every tool without authentication.</li>
           <li><b>Pre-alpha Blood.</b> Pin the toolchain (0.0.26).</li>
@@ -304,7 +304,6 @@ curl -s http://127.0.0.1:8796/mcp -H <span class="p">'Content-Type: application/
         <h3>Roadmap</h3>
         <ul>
           <li>Session support and SSE responses.</li>
-          <li>Real concurrency: per-backend workers, non-blocking child reads.</li>
           <li>Per-backend <code>env</code>, optional auth tokens.</li>
           <li>Backends written in Blood — the next 200 MB.</li>
         </ul>

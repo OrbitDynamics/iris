@@ -11,13 +11,13 @@
 <p align="center">
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-f43f5e"></a>
   <img alt="Blood 0.0.26" src="https://img.shields.io/badge/Blood-0.0.26-f43f5e">
-  <img alt="binary ~0.9 MB" src="https://img.shields.io/badge/binary-~0.9%20MB-f43f5e">
+  <img alt="binary ~1.2 MB" src="https://img.shields.io/badge/binary-~1.2%20MB-f43f5e">
   <img alt="RSS ~3 MB" src="https://img.shields.io/badge/RSS-~3%20MB-f43f5e">
 </p>
 
 Iris is a small **MCP host**: it spawns your stdio MCP servers and serves every tool they expose behind a single HTTP endpoint. Instead of every agent client spawning its own copy of every server, one tiny Blood binary owns the child processes and answers `POST /mcp` for all of them.
 
-- **~0.9 MB** native binary, **~2–3 MB** RSS.
+- **~1.2 MB** native binary, **~2–3 MB** RSS.
 - **Zero runtime dependencies.** One process, one config file.
 - **stdio → HTTP**, in Blood, with no `unsafe`.
 
@@ -37,7 +37,7 @@ On a real setup — three stdio MCP servers and several client profiles — the 
 |---|---|---|
 | Processes | ~30 | 8 |
 | RSS (whole MCP stack) | ~1 GB | ~500 MB |
-| Host process | — | **~3 MB** (~0.9 MB binary) |
+| Host process | — | **~3 MB** (~1.2 MB binary) |
 | Tools exposed | scattered | every tool, one endpoint |
 
 What's left is mostly the Node backends themselves (three of them, ~60–70 MB each). The point of Iris is to stop multiplying *those*, and to stop multiplying wrappers.
@@ -50,7 +50,7 @@ Prebuilt binary: **[Releases](https://github.com/OrbitDynamics/iris/releases/lat
 
 ```sh
 blood pkg lock
-blood build            # -> ./iris  (~0.9 MB)
+blood build            # -> ./iris  (~1.2 MB)
 cp iris.example.json iris.json
 ./iris                 # iris on http://127.0.0.1:8796/mcp
 ```
@@ -120,7 +120,7 @@ Run it as a user service: see [`deploy/iris.service`](deploy/iris.service).
 Iris is deliberately small and honest about what it does not do yet:
 
 - **Stateless.** Each HTTP request is handled independently; `Mcp-Session-Id` is not implemented, and there is no SSE stream. It works with clients that treat the server as stateless.
-- **Serialized calls.** `tools/call` blocks the reactor while the backend works: one slow tool delays the rest. Fine for personal agent stacks, not for heavy concurrency. A backend that hangs is killed after `timeout_ms` (default 30 s) and restarted for the next call.
+- **Per-backend queueing.** Calls to the same backend run one at a time over its stdio stream; different backends run in parallel on a small worker pool, so a slow tool does not block `tools/list` or other backends. A hung backend is killed after `timeout_ms` and restarted.
 - **No tool-name collision handling.** Backends' tool names are passed through as-is.
 - **No auth.** Loopback by default; `"bind": "any"` exposes every tool to your network without authentication.
 - **Pre-alpha Blood.** Pin the toolchain (0.0.26). Built on glibc 2.35+; rebuild on older distros or set `BLOOD_CPU=generic` for CPUs without AVX2.
@@ -128,7 +128,6 @@ Iris is deliberately small and honest about what it does not do yet:
 ## Roadmap
 
 - Session support (`Mcp-Session-Id`) and SSE responses.
-- Real concurrency (per-backend workers, non-blocking child reads).
 - Backend supervision (restart on exit) and health reporting.
 - Request-body limits and optional auth for non-loopback binds.
 - Rewrite the hot parts of our own MCP servers in Blood (that's where the next 200 MB are).

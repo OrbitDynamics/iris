@@ -1,6 +1,6 @@
 namespace iris
 
-// v0.5.0 - stdio backends, config file: per-backend cwd, port, bind, optional config path argument.
+// v0.7.0 - concurrent serving: HTTP worker pool for /mcp, one mutex per backend.
 
 // Iris: a small MCP host. It spawns stdio MCP backends and serves them through one HTTP endpoint.
 
@@ -19,17 +19,21 @@ pub struct Config {
  pub timeout_ms: Option<u64> = .None
 }
 
-struct Backend {
- name: str
- cfg: BackendCfg
+struct BackendIo {
  child: std.sys.IoChild
- tools: Vec<str>
- names: Vec<str>
  buf: std.bytes.Bytes
 }
 
+struct Slot {
+ name: str
+ cfg: BackendCfg
+ tools: Vec<str>
+ names: Vec<str>
+ io: std.sync.Shared<std.sync.Mutex<BackendIo>>
+}
+
 struct State {
- backends: Vec<Backend>
+ slots: Vec<Slot>
  ready: bool
  timeout_ns: u64
 }
@@ -85,7 +89,7 @@ fn scan_id(text: str) -> str {
  rest[0..end].clone()
 }
 
-fn send_raw(mut b: Backend, text: str) -> bool {
+fn send_raw(mut b: BackendIo, text: str) -> bool {
  let frame = std.bytes.Bytes.new()
  frame.push_str(text)
  frame.push_byte(10)
@@ -93,7 +97,7 @@ fn send_raw(mut b: Backend, text: str) -> bool {
  true
 }
 
-fn read_line_wait(mut b: Backend, timeout_ns: u64) -> LineRead {
+fn read_line_wait(mut b: BackendIo, timeout_ns: u64) -> LineRead {
  loop {
   if line_end(b.buf.view_of()) is .Some(end) {
    let line = bytes_str(b.buf.view_of()[0..end])
@@ -161,46 +165,42 @@ fn tool_names(tools: [str]) -> Vec<str> {
  out
 }
 
-fn start_backend(cfg: BackendCfg, timeout_ns: u64) -> Option<Backend> needs { std.sys.Process } {
+fn start_backend(cfg: BackendCfg, timeout_ns: u64) -> Option<Slot> needs { std.sys.Process } {
  let cmd = std.sys.argv_command(cfg.argv.clone())
  if cfg.cwd is .Some(dir) {
   std.sys.in_dir(mut cmd, dir)
  }
  let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return .None }
- let b = Backend {
-  name: cfg.name.clone(),
-  cfg: cfg.clone(),
-  child: child,
-  tools: [],
-  names: [],
-  buf: std.bytes.Bytes.new(),
- }
- let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"iris\",\"version\":\"0.6.0\"}}}"
- if !send_raw(mut b, init) { return .Some(b) }
- let got = false
- loop {
-  match read_line_wait(mut b, timeout_ns) {
-   .Got { line } => { if scan_id(line) == "1" { got = true; break } }
-   _ => break
+ let b = BackendIo { child: child, buf: std.bytes.Bytes.new() }
+ let tools: Vec<str> = []
+ let names: Vec<str> = []
+ let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"iris\",\"version\":\"0.7.0\"}}}"
+ if send_raw(mut b, init) {
+  let got = false
+  loop {
+   match read_line_wait(mut b, timeout_ns) {
+    .Got { line } => { if scan_id(line) == "1" { got = true; break } }
+    _ => break
+   }
+  }
+  if got {
+   let _ = send_raw(mut b, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+   let _ = send_raw(mut b, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
+   let reply = ""
+   loop {
+    match read_line_wait(mut b, timeout_ns) {
+     .Got { line } => { if scan_id(line) == "2" { reply = line.clone(); break } }
+     _ => break
+    }
+   }
+   if reply.len() > 0 {
+    tools = extract_tools(reply)
+    names = tool_names(tools.view_of())
+   }
   }
  }
- if !got { return .Some(b) }
- let _ = send_raw(mut b, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
- let _ = send_raw(mut b, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
- let reply = ""
- loop {
-  match read_line_wait(mut b, timeout_ns) {
-   .Got { line } => { if scan_id(line) == "2" { reply = line.clone(); break } }
-   _ => break
-  }
- }
- if reply.len() == 0 { return .Some(b) }
- let tools = extract_tools(reply)
- let names = tool_names(tools.view_of())
- let made = b
- made.tools = tools
- made.names = names
- .Some(made)
+ let shared: std.sync.Shared<std.sync.Mutex<BackendIo>> = std.sync.Shared.new_mutex<BackendIo>(move b)
+ .Some(Slot { name: cfg.name.clone(), cfg: cfg.clone(), tools: tools, names: names, io: shared })
 }
 
 fn init_into(path: str, mut st: State) -> bool needs { std.sys.Fs, std.sys.Process } {
@@ -210,116 +210,156 @@ fn init_into(path: str, mut st: State) -> bool needs { std.sys.Fs, std.sys.Proce
  loop {
   let c = cfg.backends.pop() catch { NotFound { .. } => break }
   if start_backend(c, st.timeout_ns) is .Some(b) {
-   st.backends.push(move b)
+   st.slots.push(move b)
   }
  }
  true
 }
 
-fn restart_backend(mut st: State, idx: u64) -> bool needs { std.sys.Process } {
- let cfg = st.backends[idx].cfg.clone()
- let pid = st.backends[idx].child.pid()
- st.backends[idx].tools.clear()
- st.backends[idx].names.clear()
- std.sys.Process.kill(pid.to_u64(), 9) catch { e => () }
- let _ = std.sys.IoChild.wait_within(mut st.backends[idx].child, 1000000000u64) ?? .None
- if start_backend(cfg, st.timeout_ns) is .Some(made) {
-  st.backends.push(move made)
+fn ensure_ready(mut st: State, config_path: str) needs { std.sys.Fs, std.sys.Process } {
+ if !st.ready {
+  st.ready = true
+  let _ = init_into(config_path, mut st)
+ }
+}
+
+fn restart_slot(mut st: State, idx: u64) -> bool needs { std.sys.Process } {
+ let cfg = st.slots[idx].cfg.clone()
+ let _ = std.sync.Shared.with_mutex(st.slots[idx].io, { mut b =>
+  let pid = b.child.pid()
+  std.sys.Process.kill(pid.to_u64(), 9) catch { e => () }
+  let _ = std.sys.IoChild.wait_within(mut b.child, 1000000000u64) ?? .None
+  ()
+ })
+ st.slots[idx].tools.clear()
+ st.slots[idx].names.clear()
+ if start_backend(cfg, st.timeout_ns) is .Some(s) {
+  st.slots.push(move s)
   return true
  }
  false
 }
 
-fn handle_rpc(mut st: State, body: [u8]) -> str needs { std.sys.Process } {
- let text = bytes_str(body)
- let method = scan_after(text, "\"method\":\"") ?? ""
- let id = scan_id(text)
- if method == "notifications/initialized" || method == "notifications/cancelled" {
-  return ""
+fn tools_list(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, id: str) -> str needs { std.sys.Fs, std.sys.Process } {
+ std.sync.Shared.with_mutex(state, { mut st =>
+  ensure_ready(mut st, config_path)
+  let all: Vec<str> = []
+  for i in 0..st.slots.len() {
+   for t in st.slots[i].tools {
+    all.push(t.clone())
+   }
+  }
+  let joined = std.text.join(all, ",")
+  "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"tools\":[$joined]}}"
+ })
+}
+
+fn call_tool_shared(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, name: str, text: str, id: str) -> str needs { std.sys.Fs, std.sys.Process } {
+ let found: Option<u64> = std.sync.Shared.with_mutex(state, { mut st =>
+  ensure_ready(mut st, config_path)
+  let out: Option<u64> = .None
+  for i in 0..st.slots.len() {
+   if contains_name(st.slots[i].names, name) { out = .Some(i); break }
+  }
+  out
+ })
+ match found {
+  .None => {
+   return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"unknown tool: $name\"}}"
+  }
+  .Some(i) => {
+   let io: std.sync.Shared<std.sync.Mutex<BackendIo>> = std.sync.Shared.with_mutex(state, { mut st => std.sync.Shared.share(st.slots[i].io) })
+   let timeout_ns: u64 = std.sync.Shared.with_mutex(state, { st => st.timeout_ns })
+   let outcome: LineRead = std.sync.Shared.with_mutex(io, { mut b =>
+    let wrote = send_raw(mut b, text)
+    if !wrote {
+     .Eof
+    } else {
+     let tries: u64 = 0
+     let done: LineRead = .Timeout
+     while tries < 2000 {
+      tries += 1
+      match read_line_wait(mut b, timeout_ns) {
+       .Got { line } => { if scan_id(line) == id { done = .Got { line: line } ; break } }
+       .Eof => { done = .Eof; break }
+       .Timeout => { done = .Timeout; break }
+      }
+     }
+     done
+    }
+   })
+   std.sync.Shared.release_mutex_with(move io, { move b => std.sys.IoChild.abort(move b.child) })
+   let why = "closed"
+   let answer: str = match outcome {
+    .Got { line } => line
+    .Eof => ""
+    .Timeout => { why = "timed out"; "" }
+   }
+   if answer.len() > 0 {
+    return answer
+   }
+   let _ = std.sync.Shared.with_mutex(state, { mut st => restart_slot(mut st, i) })
+   return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"backend $why; restarted\"}}"
+  }
  }
+}
+
+fn respond(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, body: [u8]) -> str needs { std.sys.Fs, std.sys.Process } {
+ let text = bytes_str(body)
+ let id = scan_id(text)
+ let method = scan_after(text, "\"method\":\"") ?? ""
  if method == "initialize" {
-  return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"iris\",\"version\":\"0.6.0\"}}}"
+  let readme = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"iris\",\"version\":\"0.7.0\"}}}"
+  return readme
  }
  if method == "ping" {
   return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}"
  }
  if method == "tools/list" {
-  let all: Vec<str> = []
-  for b in st.backends {
-   for t in b.tools {
-    all.push(t.clone())
-   }
-  }
-  let joined = std.text.join(all, ",")
-  return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"tools\":[$joined]}}"
+  return tools_list(state, config_path, id)
  }
  if method == "tools/call" {
   let name = scan_after(text, "\"name\":\"") ?? ""
-  return call_tool(mut st, name, text, id)
+  return call_tool_shared(state, config_path, name, text, id)
  }
  "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
 }
 
-fn call_tool(mut st: State, name: str, text: str, id: str) -> str needs { std.sys.Process } {
- for i in 0..st.backends.len() {
-  if contains_name(st.backends[i].names, name) {
-   if !send_raw(mut st.backends[i], text) {
-    let _ = restart_backend(mut st, i)
-    return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"backend write failed; restarted\"}}"
-   }
-   let tries: u64 = 0
-   while tries < 2000 {
-    tries += 1
-    match read_line_wait(mut st.backends[i], st.timeout_ns) {
-     .Got { line } => { if scan_id(line) == id { return line } }
-     .Eof => {
-      let _ = restart_backend(mut st, i)
-      return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"backend closed; restarted\"}}"
-     }
-     .Timeout => {
-      let _ = restart_backend(mut st, i)
-      return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"backend timed out; restarted\"}}"
-     }
-    }
-   }
-   return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"backend timeout\"}}"
-  }
- }
- "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"unknown tool: $name\"}}"
-}
-
-layer App.Mcp(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str): http.App needs { std.sys.Process, std.sys.Fs } {
+layer App.Mcp(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str): http.Exchange needs { std.sys.Process, std.sys.Fs } {
 
  fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-  b.add(.Post, "/mcp", 0)?
-  b.add(.Get, "/health", 1)?
+  b.add_with_plan(http.Method.Post, "/mcp", 0u32, http.BodyPlan.Worker {})?
+  b.add_with_plan(http.Method.Get, "/health", 1u32, http.BodyPlan.Discard)?
  }
 
- fn handle(mut req: http.Request) -> http.Response {
-  if http.unmatched_response(req) is .Some(answer) { return answer }
-  if req.route_id == 1 {
-   let answer = std.sync.Shared.with_mutex(state, { st => "{\"status\":\"ok\"}" })
-   return http.Response.text(200, answer).with_content_type("application/json")
+ fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+  if meta.route_id == 1u32 {
+   return http.Outcome.Reply(http.Response.text(200u16, "{\"status\":\"ok\"}").with_content_type("application/json"))
   }
-  let body = http.Request.body_bytes(req)
-  let answer = std.sync.Shared.with_mutex(state, { mut st =>
-   if !st.ready {
-    st.ready = true
-    let _ = init_into(config_path, mut st)
-   }
-   handle_rpc(mut st, body)
-  })
+  let bytes = http.Request.body_bytes(req)
+  let answer = respond(state, config_path, bytes)
   if answer.len() == 0 {
-   http.Response.empty(202)
-  } else {
-   http.Response.text(200, answer).with_content_type("application/json")
+   return http.Outcome.Reply(http.Response.empty(202u16))
   }
+  http.Outcome.Reply(http.Response.text(200u16, answer).with_content_type("application/json"))
+ }
+}
+
+layer App.Worker(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str): http.WorkerHandler needs { std.sys.Process, std.sys.Fs } {
+
+ fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+  let bytes = http.Request.body_bytes(req)
+  let answer = respond(state, config_path, bytes)
+  if answer.len() == 0 {
+   return http.Outcome.Reply(http.Response.empty(202u16))
+  }
+  http.Outcome.Reply(http.Response.text(200u16, answer).with_content_type("application/json"))
  }
 }
 
 fn close_state(move st: State) needs { std.sys.Process } {
- std.Vec.drain_with(move st.backends) { move b =>
-  std.sys.IoChild.abort(move b.child)
+ std.Vec.drain_with(move st.slots) { move s =>
+  std.sync.Shared.release_mutex_with(move s.io, { move b => std.sys.IoChild.abort(move b.child) })
  }
 }
 
@@ -337,7 +377,7 @@ fn listen_config(path: str) -> (u16, u32) needs { std.sys.Fs } {
 }
 
 pub fn main() {
- let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { backends: [], ready: false, timeout_ns: 30000000000u64 })
+ let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { slots: [], ready: false, timeout_ns: 30000000000u64 })
  let config_path: str = "iris.json"
  let port: u16 = 8796u16
  let addr: u32 = http.LOOPBACK
@@ -348,12 +388,33 @@ pub fn main() {
   port = p
   addr = a
  }
- provide { std.sys.Host, App.Mcp(state, config_path) } {
+ provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
   let where = if addr == http.ANY_ADDR { "0.0.0.0" } else { "127.0.0.1" }
   std.sys.Stdio.eprintln("iris on http://${where}:$port/mcp")
-  http.serve_with(port, http.ServeOptions { addr: addr }, { _ => .Continue }) catch {
-   std.sys.IoError { .. } => std.sys.Stdio.eprintln("iris: listen failed"),
-   _ => std.sys.Stdio.eprintln("iris: route conflict"),
+  let maybe_pool: Option<http.WorkerPool> = (try http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 16u64 }, workers: 4u64 })).ok()
+  match maybe_pool {
+   .Some(pool) => {
+    defer pool.release()
+    provide { App.Mcp(state, config_path), App.Worker(state, config_path), http.WorkerLane.FromPool(pool), http.SseHub.None, http.PipeLane.None, http.Ticker.None } {
+     scope {
+      let t_pool = fork { pool.run() }
+      http.serve_exchange(port, http.ServeOptions { addr: addr }) catch {
+       std.sys.IoError { .. } => std.sys.Stdio.eprintln("iris: listen failed"),
+       _ => std.sys.Stdio.eprintln("iris: route conflict"),
+      }
+      pool.close()
+      std.tasks.Task.join_ok<()>(move t_pool)
+     }
+    }
+   }
+   .None => {
+    provide { App.Mcp(state, config_path), http.WorkerLane.None, http.SseHub.None, http.PipeLane.None, http.Ticker.None } {
+     http.serve_exchange(port, http.ServeOptions { addr: addr }) catch {
+      std.sys.IoError { .. } => std.sys.Stdio.eprintln("iris: listen failed"),
+      _ => std.sys.Stdio.eprintln("iris: route conflict"),
+     }
+    }
+   }
   }
  }
  provide { std.sys.Host } {

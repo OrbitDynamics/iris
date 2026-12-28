@@ -22,7 +22,7 @@ Iris was built with Blood 0.0.26 / Clang 16 and runs as a systemd user service.
 
 What changed: the per-profile copies of the servers disappeared, and the stdio↔HTTP wrappers were replaced by child processes spawned by Iris.
 
-**Most of the remaining memory is not Iris.** It is the backends themselves (each server tens of MB) plus unrelated services. Iris' own cost is a ~0.9 MB binary and ~3 MB of RSS.
+**Most of the remaining memory is not Iris.** It is the backends themselves (each server tens of MB) plus unrelated services. Iris' own cost is a ~1.2 MB binary and ~3 MB of RSS.
 
 Also measured:
 
