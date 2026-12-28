@@ -6,6 +6,8 @@
 
 <p align="center"><em>One endpoint. Every MCP server. Written in <a href="https://blood-lang.org">Blood</a>.</em></p>
 
+<p align="center"><a href="https://orbitdynamics.github.io/iris/"><b>Website</b></a> · <a href="#quickstart">Quickstart</a> · <a href="docs/benchmarks.md">Benchmarks</a></p>
+
 <p align="center">
   <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-f43f5e"></a>
   <img alt="Blood 0.0.26" src="https://img.shields.io/badge/Blood-0.0.26-f43f5e">
