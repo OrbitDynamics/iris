@@ -296,7 +296,7 @@ curl -s http://127.0.0.1:8796/mcp -H <span class="p">'Content-Type: application/
           <li><b>Stateless.</b> No <code>Mcp-Session-Id</code>, no SSE. Works with clients that treat the server as stateless.</li>
           <li><b>One call at a time per backend.</b> Calls to the same backend queue over its stdio stream; other backends and <code>tools/list</code> keep answering on the worker pool (hung backends are killed after <code>timeout_ms</code> and restarted).</li>
           <li><b>No name-collision handling</b> between backends.</li>
-          <li><b>No auth.</b> Loopback by default; <code>"bind": "any"</code> exposes every tool without authentication.</li>
+          <li><b>One bearer token.</b> Auth is a single shared secret (<code>token</code>) on <code>/mcp</code>; no per-client or per-tool rules. <code>"bind": "any"</code> without a token is open.</li>
           <li><b>Pre-alpha Blood.</b> Pin the toolchain (0.0.26).</li>
         </ul>
       </div>
@@ -304,7 +304,6 @@ curl -s http://127.0.0.1:8796/mcp -H <span class="p">'Content-Type: application/
         <h3>Roadmap</h3>
         <ul>
           <li>Session support and SSE responses.</li>
-          <li>Per-backend <code>env</code>, optional auth tokens.</li>
           <li>Backends written in Blood — the next 200 MB.</li>
         </ul>
       </div>

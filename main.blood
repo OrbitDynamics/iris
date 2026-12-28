@@ -1,6 +1,6 @@
 namespace iris
 
-// v0.7.0 - concurrent serving: HTTP worker pool for /mcp, one mutex per backend.
+// v0.8.0 - per-backend env, optional bearer token for /mcp.
 
 // Iris: a small MCP host. It spawns stdio MCP backends and serves them through one HTTP endpoint.
 
@@ -9,6 +9,7 @@ pub struct BackendCfg {
  pub name: str
  pub argv: Vec<str>
  pub cwd: Option<str> = .None
+ pub env: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -17,6 +18,7 @@ pub struct Config {
  pub port: Option<u16> = .None
  pub bind: Option<str> = .None
  pub timeout_ms: Option<u64> = .None
+ pub token: Option<str> = .None
 }
 
 struct BackendIo {
@@ -166,7 +168,13 @@ fn tool_names(tools: [str]) -> Vec<str> {
 }
 
 fn start_backend(cfg: BackendCfg, timeout_ns: u64) -> Option<Slot> needs { std.sys.Process } {
- let cmd = std.sys.argv_command(cfg.argv.clone())
+ let argv: Vec<str> = []
+ if cfg.env.len() > 0 {
+  argv.push("/usr/bin/env")
+  for e in cfg.env { argv.push(e.clone()) }
+ }
+ for a in cfg.argv { argv.push(a.clone()) }
+ let cmd = std.sys.argv_command(argv)
  if cfg.cwd is .Some(dir) {
   std.sys.in_dir(mut cmd, dir)
  }
@@ -174,7 +182,7 @@ fn start_backend(cfg: BackendCfg, timeout_ns: u64) -> Option<Slot> needs { std.s
  let b = BackendIo { child: child, buf: std.bytes.Bytes.new() }
  let tools: Vec<str> = []
  let names: Vec<str> = []
- let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"iris\",\"version\":\"0.7.0\"}}}"
+ let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"iris\",\"version\":\"0.8.0\"}}}"
  if send_raw(mut b, init) {
   let got = false
   loop {
@@ -309,7 +317,7 @@ fn respond(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, body
  let id = scan_id(text)
  let method = scan_after(text, "\"method\":\"") ?? ""
  if method == "initialize" {
-  let readme = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"iris\",\"version\":\"0.7.0\"}}}"
+  let readme = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"iris\",\"version\":\"0.8.0\"}}}"
   return readme
  }
  if method == "ping" {
@@ -325,7 +333,18 @@ fn respond(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, body
  "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
 }
 
-layer App.Mcp(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str): http.Exchange needs { std.sys.Process, std.sys.Fs } {
+fn denied(req: http.Request, token: str) -> bool {
+ if token.len() == 0 { return false }
+ let auth = http.Request.header(req, "authorization") ?? ""
+ let want = "Bearer $token"
+ auth != want
+}
+
+fn deny_response() -> http.Response {
+ http.Response.text(401u16, "{\"error\":\"unauthorized\"}").with_content_type("application/json").with_header("WWW-Authenticate", "Bearer")
+}
+
+layer App.Mcp(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, token: str): http.Exchange needs { std.sys.Process, std.sys.Fs } {
 
  fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
   b.add_with_plan(http.Method.Post, "/mcp", 0u32, http.BodyPlan.Worker {})?
@@ -336,6 +355,9 @@ layer App.Mcp(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str): 
   if meta.route_id == 1u32 {
    return http.Outcome.Reply(http.Response.text(200u16, "{\"status\":\"ok\"}").with_content_type("application/json"))
   }
+  if denied(req, token) {
+   return http.Outcome.Reply(deny_response())
+  }
   let bytes = http.Request.body_bytes(req)
   let answer = respond(state, config_path, bytes)
   if answer.len() == 0 {
@@ -345,9 +367,12 @@ layer App.Mcp(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str): 
  }
 }
 
-layer App.Worker(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str): http.WorkerHandler needs { std.sys.Process, std.sys.Fs } {
+layer App.Worker(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, token: str): http.WorkerHandler needs { std.sys.Process, std.sys.Fs } {
 
  fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+  if denied(req, token) {
+   return http.Outcome.Reply(deny_response())
+  }
   let bytes = http.Request.body_bytes(req)
   let answer = respond(state, config_path, bytes)
   if answer.len() == 0 {
@@ -363,8 +388,8 @@ fn close_state(move st: State) needs { std.sys.Process } {
  }
 }
 
-fn listen_config(path: str) -> (u16, u32) needs { std.sys.Fs } {
- let fallback = (8796u16, http.LOOPBACK)
+fn listen_config(path: str) -> (u16, u32, str) needs { std.sys.Fs } {
+ let fallback = (8796u16, http.LOOPBACK, "")
  let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return fallback, std.Malformed { .. } => return fallback }
  let cfg = std.json.decode<Config>(text) catch { std.json.Bad { .. } => return fallback }
  let port = cfg.port ?? 8796u16
@@ -373,7 +398,8 @@ fn listen_config(path: str) -> (u16, u32) needs { std.sys.Fs } {
  } else {
   http.LOOPBACK
  }
- (port, addr)
+ let token = cfg.token ?? ""
+ (port, addr, token)
 }
 
 pub fn main() {
@@ -381,12 +407,14 @@ pub fn main() {
  let config_path: str = "iris.json"
  let port: u16 = 8796u16
  let addr: u32 = http.LOOPBACK
+ let token: str = ""
  provide { std.sys.Host } {
   let args = std.os.args()
   if args.len() > 0 { config_path = args[0].clone() }
-  let (p, a) = listen_config(config_path)
+  let (p, a, tk) = listen_config(config_path)
   port = p
   addr = a
+  token = tk
  }
  provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
   let where = if addr == http.ANY_ADDR { "0.0.0.0" } else { "127.0.0.1" }
@@ -395,7 +423,7 @@ pub fn main() {
   match maybe_pool {
    .Some(pool) => {
     defer pool.release()
-    provide { App.Mcp(state, config_path), App.Worker(state, config_path), http.WorkerLane.FromPool(pool), http.SseHub.None, http.PipeLane.None, http.Ticker.None } {
+    provide { App.Mcp(state, config_path, token), App.Worker(state, config_path, token), http.WorkerLane.FromPool(pool), http.SseHub.None, http.PipeLane.None, http.Ticker.None } {
      scope {
       let t_pool = fork { pool.run() }
       http.serve_exchange(port, http.ServeOptions { addr: addr }) catch {
@@ -408,7 +436,7 @@ pub fn main() {
     }
    }
    .None => {
-    provide { App.Mcp(state, config_path), http.WorkerLane.None, http.SseHub.None, http.PipeLane.None, http.Ticker.None } {
+    provide { App.Mcp(state, config_path, token), http.WorkerLane.None, http.SseHub.None, http.PipeLane.None, http.Ticker.None } {
      http.serve_exchange(port, http.ServeOptions { addr: addr }) catch {
       std.sys.IoError { .. } => std.sys.Stdio.eprintln("iris: listen failed"),
       _ => std.sys.Stdio.eprintln("iris: route conflict"),

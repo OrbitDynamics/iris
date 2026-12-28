@@ -80,9 +80,11 @@ cp iris.example.json iris.json
 | `backends[].name` | Backend label (for your own reference; tool names come from the servers) |
 | `backends[].argv` | Command to run. The server must speak MCP over stdio. |
 | `backends[].cwd` | Optional working directory for the command. |
+| `backends[].env` | Optional array of `"KEY=VALUE"` strings. They are prepended to the command through `/usr/bin/env`. |
 | `port` | Optional, default `8796`. |
 | `bind` | Optional: `"loopback"` (default, `127.0.0.1`) or `"any"` (`0.0.0.0`). |
 | `timeout_ms` | Optional, default `30000`. If a tool call exceeds it, or the backend dies, that backend is restarted and the call returns an error. |
+| `token` | Optional. When set, every `/mcp` request must send `Authorization: Bearer <token>`. `/health` stays open. |
 
 The backends are started lazily on the first request (with the same timeout for the handshake), then kept alive. A tool name is routed back to the backend that declared it. If a backend stops answering or disappears, Iris restarts it and fails that one call.
 
@@ -122,7 +124,7 @@ Iris is deliberately small and honest about what it does not do yet:
 - **Stateless.** Each HTTP request is handled independently; `Mcp-Session-Id` is not implemented, and there is no SSE stream. It works with clients that treat the server as stateless.
 - **Per-backend queueing.** Calls to the same backend run one at a time over its stdio stream; different backends run in parallel on a small worker pool, so a slow tool does not block `tools/list` or other backends. A hung backend is killed after `timeout_ms` and restarted.
 - **No tool-name collision handling.** Backends' tool names are passed through as-is.
-- **No auth.** Loopback by default; `"bind": "any"` exposes every tool to your network without authentication.
+- **Single bearer token.** Auth is one shared secret (`token` in the config) checked on `/mcp`; there is no per-client or per-tool authorization. `"bind": "any"` without a token exposes every tool to your network.
 - **Pre-alpha Blood.** Pin the toolchain (0.0.26). Built on glibc 2.35+; rebuild on older distros or set `BLOOD_CPU=generic` for CPUs without AVX2.
 
 ## Roadmap
