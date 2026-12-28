@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iris — one endpoint. every MCP server.</title>
+<meta name="description" content="Iris is a tiny MCP host written in Blood: it spawns your stdio MCP servers and serves every tool behind one HTTP endpoint.">
+<meta property="og:title" content="iris — one endpoint. every MCP server.">
+<meta property="og:description" content="A tiny MCP host written in Blood. 919 KB binary, ~3 MB RSS, zero runtime dependencies.">
+<meta property="og:image" content="https://orbitdynamics.github.io/iris/assets/banner.png">
+<meta property="og:url" content="https://orbitdynamics.github.io/iris/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<style>
+@font-face { font-family:'Inter'; src:url('fonts/inter-latin-400-normal.woff2') format('woff2'); font-weight:400; font-display:swap; }
+@font-face { font-family:'Inter'; src:url('fonts/inter-latin-500-normal.woff2') format('woff2'); font-weight:500; font-display:swap; }
+@font-face { font-family:'Inter'; src:url('fonts/inter-latin-600-normal.woff2') format('woff2'); font-weight:600; font-display:swap; }
+@font-face { font-family:'Inter'; src:url('fonts/inter-latin-700-normal.woff2') format('woff2'); font-weight:700; font-display:swap; }
+@font-face { font-family:'Inter'; src:url('fonts/inter-latin-800-normal.woff2') format('woff2'); font-weight:800; font-display:swap; }
+@font-face { font-family:'JetBrains Mono'; src:url('fonts/jetbrains-mono-latin-400-normal.woff2') format('woff2'); font-weight:400; font-display:swap; }
+@font-face { font-family:'JetBrains Mono'; src:url('fonts/jetbrains-mono-latin-500-normal.woff2') format('woff2'); font-weight:500; font-display:swap; }
+
+:root{
+  --bg:#090607; --ink:#f4ecee; --muted:#a6969a; --faint:#7c6d71;
+  --line:rgba(255,255,255,.085); --panel:rgba(255,255,255,.035);
+  --accent:#ff3355; --pink:#ff5b73; --coral:#ff8a3d; --violet:#8b5cf6;
+}
+*{ box-sizing:border-box; margin:0; padding:0; }
+html{ scroll-behavior:smooth; }
+body{
+  background:var(--bg); color:var(--ink);
+  font-family:'Inter', system-ui, sans-serif; font-size:16px; line-height:1.6;
+  -webkit-font-smoothing:antialiased;
+  background-image:
+    radial-gradient(900px 700px at -8% 110%, rgba(225,29,72,.30), transparent 65%),
+    radial-gradient(800px 620px at 105% -10%, rgba(139,92,246,.16), transparent 65%);
+  background-attachment: fixed;
+}
+a{ color:inherit; text-decoration:none; }
+.wrap{ max-width:1120px; margin:0 auto; padding:0 28px; }
+.mono{ font-family:'JetBrains Mono', ui-monospace, monospace; }
+
+/* nav */
+.nav{ position:sticky; top:0; z-index:10; backdrop-filter:blur(12px);
+  background:rgba(9,6,7,.72); border-bottom:1px solid var(--line); }
+.nav .wrap{ display:flex; align-items:center; justify-content:space-between; height:64px; }
+.brand{ display:flex; align-items:center; gap:11px; font-weight:800; font-size:21px; letter-spacing:-0.5px; }
+.brand .nw{ background:linear-gradient(180deg,#fff 15%, #ffd7dd 55%, #ff5b73 112%); -webkit-background-clip:text; background-clip:text; color:transparent; }
+.links{ display:flex; align-items:center; gap:26px; font-size:14.5px; color:var(--muted); }
+.links a:hover{ color:var(--ink); }
+.links .gh{ color:var(--ink); border:1px solid var(--line); padding:7px 13px; border-radius:9px; background:var(--panel); }
+.links .gh:hover{ border-color:rgba(255,51,85,.5); }
+@media (max-width:760px){ .links a:not(.gh){ display:none; } }
+
+/* hero */
+.hero{ padding:84px 0 76px; display:grid; grid-template-columns:1.08fr .92fr; gap:52px; align-items:center; }
+@media (max-width:960px){ .hero{ grid-template-columns:1fr; padding:56px 0 48px; gap:36px; } }
+.eyebrow{ display:flex; align-items:center; gap:12px; font-family:'JetBrains Mono', monospace; font-size:13px;
+  letter-spacing:2.4px; text-transform:uppercase; color:#e8697c; }
+.eyebrow i{ width:8px; height:8px; border-radius:50%; background:var(--accent); box-shadow:0 0 14px var(--accent); }
+h1.wordmark{ margin-top:26px; font-weight:800; font-size:clamp(104px, 13.5vw, 188px); line-height:.84; letter-spacing:-0.055em;
+  background:linear-gradient(180deg,#fff 15%, #ffd7dd 55%, #ff5b73 112%);
+  -webkit-background-clip:text; background-clip:text; color:transparent; padding-left:6px;
+  filter:drop-shadow(0 0 44px rgba(255,51,85,.22)); }
+.tagline{ margin-top:22px; font-size:clamp(24px, 2.6vw, 34px); font-weight:600; letter-spacing:-0.6px; }
+.tagline em{ font-style:normal; color:var(--pink); }
+.sub{ margin-top:14px; color:var(--muted); font-size:17.5px; max-width:560px; }
+.cta{ margin-top:28px; display:flex; gap:12px; flex-wrap:wrap; }
+.btn{ display:inline-flex; align-items:center; gap:8px; font-weight:600; font-size:15px; padding:12px 19px; border-radius:11px;
+  border:1px solid transparent; transition:.15s; }
+.btn.primary{ background:linear-gradient(120deg, var(--accent), var(--coral)); color:#1b0608; }
+.btn.primary:hover{ filter:brightness(1.08); transform:translateY(-1px); }
+.btn.ghost{ border-color:rgba(255,255,255,.17); background:var(--panel); color:var(--ink); }
+.btn.ghost:hover{ border-color:rgba(255,51,85,.45); }
+.stats{ margin-top:34px; display:flex; flex-wrap:wrap; gap:10px; }
+.stat{ padding:11px 16px; border:1px solid var(--line); background:var(--panel); border-radius:11px; }
+.stat b{ display:block; font-size:19px; font-weight:700; letter-spacing:-0.3px; }
+.stat span{ font-family:'JetBrains Mono', monospace; font-size:10.5px; letter-spacing:1.3px; text-transform:uppercase; color:var(--faint); }
+.stat.hot{ border-color:rgba(255,51,85,.35); background:rgba(255,51,85,.09); }
+
+/* terminal */
+.term{ background:#0c0708; border:1px solid var(--line); border-radius:15px; overflow:hidden;
+  box-shadow:0 30px 80px -30px rgba(255,51,85,.28), 0 0 0 1px rgba(0,0,0,.4) inset; }
+.term .bar{ display:flex; align-items:center; gap:7px; padding:12px 15px; border-bottom:1px solid var(--line); background:rgba(255,255,255,.02); }
+.term .bar i{ width:11px; height:11px; border-radius:50%; background:#3a2c2f; }
+.term .bar i:nth-child(1){ background:#ff5f57; } .term .bar i:nth-child(2){ background:#febc2e; } .term .bar i:nth-child(3){ background:#28c840; }
+.term .bar span{ margin-left:8px; font-family:'JetBrains Mono', monospace; font-size:11.5px; color:var(--faint); }
+.term pre{ padding:18px 18px 20px; overflow-x:auto; font-family:'JetBrains Mono', monospace; font-size:12.9px; line-height:1.75; color:#d9c6ca; }
+.term .p{ color:var(--pink); } .term .c{ color:#7c6d71; } .term .g{ color:#8ee6a8; } .term .y{ color:#ffd27a; }
+
+/* sections */
+section.block{ padding:72px 0; border-top:1px solid var(--line); }
+.kicker{ font-family:'JetBrains Mono', monospace; font-size:12px; letter-spacing:2.2px; text-transform:uppercase; color:var(--pink); }
+h2{ margin-top:10px; font-size:clamp(28px, 3.2vw, 40px); letter-spacing:-1.1px; line-height:1.15; font-weight:700; }
+.lead{ margin-top:14px; color:var(--muted); max-width:680px; font-size:17px; }
+
+/* before / after */
+.compare{ margin-top:34px; display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+@media (max-width:820px){ .compare{ grid-template-columns:1fr; } }
+.card{ border:1px solid var(--line); background:var(--panel); border-radius:15px; padding:24px; }
+.card .tag{ font-family:'JetBrains Mono', monospace; font-size:11px; letter-spacing:1.6px; text-transform:uppercase; color:var(--faint); }
+.card .big{ display:flex; align-items:baseline; gap:12px; margin-top:14px; flex-wrap:wrap; }
+.card .big b{ font-size:44px; letter-spacing:-2px; line-height:1; }
+.card .big span{ font-family:'JetBrains Mono', monospace; font-size:13px; color:var(--muted); }
+.card.after{ border-color:rgba(255,51,85,.35); box-shadow:0 0 0 1px rgba(255,51,85,.08), 0 24px 60px -34px rgba(255,51,85,.5); }
+.card.after b{ color:#fff; }
+.note{ margin-top:18px; color:var(--faint); font-size:14px; }
+.note a{ color:var(--muted); text-decoration:underline; text-decoration-color:rgba(255,255,255,.25); text-underline-offset:3px; }
+
+/* steps */
+.steps{ margin-top:34px; display:grid; grid-template-columns:repeat(3, 1fr); gap:16px; }
+@media (max-width:880px){ .steps{ grid-template-columns:1fr; } }
+.step{ border:1px solid var(--line); background:var(--panel); border-radius:15px; padding:22px; }
+.step .n{ font-family:'JetBrains Mono', monospace; font-size:12px; color:var(--pink); letter-spacing:1.6px; }
+.step h3{ margin-top:12px; font-size:19px; letter-spacing:-0.3px; font-weight:600; }
+.step p{ margin-top:8px; color:var(--muted); font-size:15px; }
+.step code{ font-family:'JetBrains Mono', monospace; font-size:12.5px; color:#ffd0d7; background:rgba(255,51,85,.09); border:1px solid rgba(255,51,85,.2); padding:1px 6px; border-radius:5px; }
+.diagram{ margin-top:16px; border:1px solid var(--line); background:var(--panel); border-radius:15px; padding:22px; overflow-x:auto; }
+.diagram pre{ font-family:'JetBrains Mono', monospace; font-size:14px; line-height:1.9; color:#cbb8bd; }
+.diagram b{ color:var(--ink); font-weight:500; }
+
+/* code blocks */
+.codewrap{ position:relative; }
+pre.code{ margin-top:18px; background:#0c0708; border:1px solid var(--line); border-radius:13px; padding:18px 54px 18px 18px; overflow-x:auto;
+  font-family:'JetBrains Mono', monospace; font-size:13px; line-height:1.75; color:#d9c6ca; }
+pre.code .c{ color:#7c6d71; } pre.code .p{ color:var(--pink); }
+.copy{ position:absolute; top:26px; right:10px; border:1px solid var(--line); background:var(--panel); color:var(--muted);
+  font-family:'JetBrains Mono', monospace; font-size:11px; padding:5px 9px; border-radius:7px; cursor:pointer; }
+.copy:hover{ color:var(--ink); border-color:rgba(255,51,85,.45); }
+
+/* compat + limits */
+.two{ display:grid; grid-template-columns:1fr 1fr; gap:34px; margin-top:34px; }
+@media (max-width:880px){ .two{ grid-template-columns:1fr; } }
+.two h3{ font-size:18px; font-weight:600; letter-spacing:-0.2px; }
+.two ul{ margin-top:14px; list-style:none; }
+.two li{ position:relative; padding-left:20px; margin-top:9px; color:var(--muted); font-size:15px; }
+.two li:before{ content:"—"; position:absolute; left:0; color:var(--faint); }
+.two li b{ color:var(--ink); font-weight:500; }
+
+footer{ border-top:1px solid var(--line); padding:44px 0 56px; }
+.foot{ display:flex; align-items:center; justify-content:space-between; gap:20px; flex-wrap:wrap; }
+.foot .who{ display:flex; align-items:center; gap:12px; color:var(--muted); font-size:14.5px; }
+.foot .nw{ font-weight:800; font-size:19px; letter-spacing:-0.5px; background:linear-gradient(180deg,#fff 15%, #ffd7dd 55%, #ff5b73 112%); -webkit-background-clip:text; background-clip:text; color:transparent; }
+.foot nav{ display:flex; gap:22px; font-size:14px; color:var(--muted); }
+.foot nav a:hover{ color:var(--ink); }
+.fine{ margin-top:20px; font-family:'JetBrains Mono', monospace; font-size:11.5px; color:var(--faint); }
+</style>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="#"><span class="nw">iris</span></a>
+    <nav class="links">
+      <a href="#why">Why</a>
+      <a href="#how">How it works</a>
+      <a href="#start">Quickstart</a>
+      <a href="benchmarks.md">Benchmarks</a>
+      <a class="gh" href="https://github.com/OrbitDynamics/iris">GitHub ↗</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<div class="wrap hero">
+  <div>
+    <div class="eyebrow"><i></i> open source · written in blood</div>
+    <h1 class="wordmark">iris</h1>
+    <div class="tagline">One endpoint. <em>Every</em> MCP server.</div>
+    <p class="sub">Iris is a small MCP host written in <a href="https://blood-lang.org" style="text-decoration:underline;text-underline-offset:3px">Blood</a>: it spawns your stdio MCP servers and serves every tool they expose behind a single HTTP endpoint.</p>
+    <div class="cta">
+      <a class="btn primary" href="#start">Get started</a>
+      <a class="btn ghost" href="https://github.com/OrbitDynamics/iris">GitHub ↗</a>
+    </div>
+    <div class="stats">
+      <div class="stat hot"><b>919 KB</b><span>binary</span></div>
+      <div class="stat"><b>2.7 MB</b><span>rss</span></div>
+      <div class="stat"><b>1</b><span>endpoint</span></div>
+      <div class="stat"><b>0</b><span>runtime deps</span></div>
+    </div>
+  </div>
+
+  <div class="term" aria-label="quickstart terminal">
+    <div class="bar"><i></i><i></i><i></i><span>~/iris</span></div>
+    <pre><span class="p">$</span> blood pkg lock &amp;&amp; blood build
+  <span class="g">ok:</span> built iris.main -&gt; iris
+<span class="p">$</span> cp iris.example.json iris.json
+<span class="p">$</span> ./iris
+  iris on http://127.0.0.1:8796/mcp
+
+<span class="p">$</span> curl -s localhost:8796/mcp -d <span class="y">'{
+    "jsonrpc":"2.0","id":1,"method":"tools/list"}'</span>
+  <span class="c">{"result":{"tools":[ … 49 tools … ]}}</span></pre>
+  </div>
+</div>
+
+<section class="block" id="why">
+  <div class="wrap">
+    <div class="kicker">why</div>
+    <h2>Every client spawns its own copy.<br>Iris makes one process own the servers.</h2>
+    <p class="lead">A single MCP client handles a stdio server fine. It's many clients and many profiles that hurt: each one spawns its own copy of everything. With Iris, one small process owns the children and every client shares them over HTTP.</p>
+    <div class="compare">
+      <div class="card">
+        <div class="tag">before</div>
+        <div class="big"><b>27</b><span>processes</span><b>1,008</b><span>MB</span></div>
+        <p class="note">3 stdio MCP servers, 5 agent profiles, plus wrappers and bridges on one machine.</p>
+      </div>
+      <div class="card after">
+        <div class="tag">after — one iris</div>
+        <div class="big"><b>8</b><span>processes</span><b>~497</b><span>MB</span></div>
+        <p class="note">Iris itself is the smallest process in the list: <b style="color:var(--ink)">2.7 MB</b>. Most of the rest is the Node backends. <a href="benchmarks.md">Method and caveats →</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="how">
+  <div class="wrap">
+    <div class="kicker">how it works</div>
+    <h2>stdio in. One HTTP endpoint out.</h2>
+    <div class="steps">
+      <div class="step">
+        <div class="n">01</div>
+        <h3>List your backends</h3>
+        <p><code>iris.json</code> is one entry per server: a name and an <code>argv</code> that speaks MCP over stdio.</p>
+      </div>
+      <div class="step">
+        <div class="n">02</div>
+        <h3>Spawn &amp; handshake</h3>
+        <p>On the first request Iris starts each backend, runs the MCP <code>initialize</code> handshake and asks for <code>tools/list</code>.</p>
+      </div>
+      <div class="step">
+        <div class="n">03</div>
+        <h3>Serve one endpoint</h3>
+        <p><code>tools/list</code> returns the merged catalog; <code>tools/call</code> goes to the backend that owns the tool.</p>
+      </div>
+    </div>
+    <div class="diagram">
+<pre>  stdio · alexa ──╮
+  stdio · tv ─────┼──▶  <b>iris</b>  ──▶  <b>POST /mcp</b>   JSON-RPC 2.0 · Streamable HTTP
+  stdio · … ──────╯                initialize · ping · tools/list · tools/call</pre>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="start">
+  <div class="wrap">
+    <div class="kicker">quickstart</div>
+    <h2>Build it in four commands.</h2>
+    <p class="lead">Requirements: Blood 0.0.26 (Clang 16+, Linux x86-64-v3 or arm64).</p>
+
+    <div class="codewrap">
+      <pre class="code" id="c1"><span class="c"># build</span>
+blood pkg lock
+blood build            <span class="c"># → ./iris (919 KB)</span>
+
+<span class="c"># configure and run</span>
+cp iris.example.json iris.json
+./iris                 <span class="c"># iris on http://127.0.0.1:8796/mcp</span></pre>
+      <button class="copy" data-target="c1">copy</button>
+    </div>
+
+    <div class="codewrap">
+      <pre class="code" id="c2"><span class="c">// iris.json</span>
+{
+  "backends": [
+    { "name": "time",       "argv": ["uvx", "mcp-server-time"] },
+    { "name": "filesystem", "argv": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"] }
+  ]
+}</pre>
+      <button class="copy" data-target="c2">copy</button>
+    </div>
+
+    <div class="codewrap">
+      <pre class="code" id="c3"><span class="c"># any Streamable HTTP MCP client — e.g. Hermes Agent</span>
+mcp_servers:
+  iris:
+    url: http://127.0.0.1:8796/mcp
+
+<span class="c"># or just curl it</span>
+curl -s http://127.0.0.1:8796/mcp -H <span class="p">'Content-Type: application/json'</span> \
+  -d <span class="p">'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'</span></pre>
+      <button class="copy" data-target="c3">copy</button>
+    </div>
+  </div>
+</section>
+
+<section class="block">
+  <div class="wrap">
+    <div class="kicker">honest by design</div>
+    <h2>Small on purpose — and it says what it doesn't do.</h2>
+    <div class="two">
+      <div>
+        <h3>Limitations (alpha)</h3>
+        <ul>
+          <li><b>Stateless.</b> No <code>Mcp-Session-Id</code>, no SSE. Works with clients that treat the server as stateless.</li>
+          <li><b>Serialized calls.</b> One slow tool delays the rest.</li>
+          <li><b>No name-collision handling</b> between backends.</li>
+          <li><b>Fixed address.</b> <code>127.0.0.1:8796</code>, config from the working directory.</li>
+          <li><b>Pre-alpha Blood.</b> Pin the toolchain (0.0.26).</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Roadmap</h3>
+        <ul>
+          <li>Session support and SSE responses.</li>
+          <li>Real concurrency: per-backend workers, non-blocking child reads.</li>
+          <li>Supervision: restart a dead backend, timeouts, health.</li>
+          <li>Config: host/port, per-backend <code>cwd</code>/<code>env</code>, optional auth.</li>
+          <li>Backends written in Blood — the next 200 MB.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="foot">
+      <div class="who"><span class="nw">iris</span> — an <a href="https://orbitdynamics.io" style="text-decoration:underline;text-underline-offset:3px">Orbit Dynamics</a> project</div>
+      <nav>
+        <a href="https://github.com/OrbitDynamics/iris">GitHub</a>
+        <a href="https://github.com/OrbitDynamics/iris/blob/main/docs/benchmarks.md">Benchmarks</a>
+        <a href="https://github.com/OrbitDynamics/iris/blob/main/LICENSE">MIT</a>
+      </nav>
+    </div>
+    <div class="fine">built with blood 0.0.26 · linux x86-64 · no telemetry</div>
+  </div>
+</footer>
+
+<script>
+document.querySelectorAll('.copy').forEach(function(btn){
+  btn.addEventListener('click', function(){
+    var el = document.getElementById(btn.dataset.target);
+    var text = el.innerText.replace(/^\s*#.*\n/gm, '');
+    navigator.clipboard.writeText(text).then(function(){
+      var t = btn.textContent; btn.textContent = 'copied'; setTimeout(function(){ btn.textContent = t; }, 1400);
+    });
+  });
+});
+</script>
+</body>
+</html>
