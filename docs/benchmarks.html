@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>benchmarks — iris</title>
-<meta name="description" content="How iris was measured: 27 processes / 1,008 MB of MCP stack down to 8 / ~497 MB, with an iris host of 2.7 MB.">
+<meta name="description" content="How iris was measured: a ~1 GB MCP stack down to ~500 MB, with iris itself under 3 MB.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <style>
 @font-face { font-family:'Inter'; src:url('fonts/inter-latin-400-normal.woff2') format('woff2'); font-weight:400; font-display:swap; }
@@ -90,33 +90,33 @@ footer{ margin-top:70px; border-top:1px solid var(--line); padding:30px 0 50px; 
   <h2>Setup</h2>
   <table>
     <tr><th>Item</th><th>Detail</th></tr>
-    <tr><td>Host</td><td>Ubuntu 22.04, x86-64, 16 vCPU (VM), 8 GB RAM</td></tr>
-    <tr><td>Client</td><td>Hermes Agent, 5 profiles configured with the same 3 MCP servers (stdio)</td></tr>
-    <tr><td>Backends</td><td>3 Node.js MCP servers (stdio): alexa, tv, house</td></tr>
-    <tr><td>Also present</td><td>one more stdio server behind a <b>supergateway</b> for a phone app, one Python bridge (<b>jarvis-bridge</b>), one Python server (<b>elevenlabs-mcp</b>)</td></tr>
+    <tr><td>Host</td><td>a single Linux x86-64 machine</td></tr>
+    <tr><td>Client</td><td>an agent runtime with several client profiles sharing the same three stdio MCP servers</td></tr>
+    <tr><td>Backends</td><td>3 MCP servers over stdio (Node.js)</td></tr>
+    <tr><td>Also present</td><td>one stdio↔HTTP wrapper for a phone app, one Python bridge, one Python audio service</td></tr>
     <tr><td>Build</td><td>Blood 0.0.26 / Clang 16, glibc 2.35, run as a systemd user service</td></tr>
   </table>
 
   <h2>Results</h2>
   <table>
     <tr><th>Configuration</th><th>Processes</th><th>RSS, MCP stack</th><th>Iris RSS</th></tr>
-    <tr><td>Before — each profile spawns its own stdio servers, plus supergateway wrappers</td><td class="num">27</td><td class="num">1,008 MB</td><td class="num">—</td></tr>
-    <tr class="hot"><td><b>After — all clients point at one Iris</b> (stdio backends)</td><td class="num"><b>8</b></td><td class="num"><b>~497 MB</b></td><td class="num"><b>2.7 MB</b></td></tr>
+    <tr><td>Before — each profile spawns its own stdio servers, plus HTTP wrappers</td><td class="num">~30</td><td class="num">~1 GB</td><td class="num">—</td></tr>
+    <tr class="hot"><td><b>After — all clients point at one Iris</b> (stdio backends)</td><td class="num"><b>8</b></td><td class="num"><b>~500 MB</b></td><td class="num"><b>~3 MB</b></td></tr>
   </table>
-  <p>What changed: the 16 per-profile stdio servers (<b>~452 MB</b>) disappeared, and three supergateway wrappers (<b>~239 MB</b>) were replaced by three child processes spawned by Iris (<b>~200 MB</b>).</p>
+  <p>What changed: the per-profile copies of the servers disappeared, and the stdio↔HTTP wrappers were replaced by child processes spawned by Iris.</p>
 
-  <div class="hotbox"><b>The remaining ~490 MB is not Iris.</b> It is dominated by the backends themselves (three Node processes, ~60–70 MB each) plus two unrelated Python services. Iris' own cost is a <b>~0.9 MB</b> binary and <b>~2–3 MB</b> of RSS.</div>
+  <div class="hotbox"><b>Most of the remaining memory is not Iris.</b> It is the backends themselves (each server tens of MB) plus unrelated services. Iris' own cost is a <b>~0.9 MB</b> binary and <b>~3 MB</b> of RSS.</div>
 
-  <p>Also measured: <code style="font-family:'JetBrains Mono',monospace;font-size:13px;color:#ffd0d7">tools/list</code> returns <b>49 tools</b> from 3 backends in ~0 s once the backends are up; a cold request triggers backend startup + MCP handshake in <b>~1.2–1.7 s</b>.</p>
+  <p>Also measured: <code style="font-family:'JetBrains Mono',monospace;font-size:13px;color:#ffd0d7">tools/list</code> returns every tool from the three backends in ~0 s once the backends are up; a cold request triggers backend startup + MCP handshake in <b>~1–2 s</b>.</p>
 
   <h2>How it was measured</h2>
   <p>RSS summed from <code style="font-family:'JetBrains Mono',monospace;font-size:13px;color:#ffd0d7">ps</code> (KiB, divided by 1024), filtered by process name:</p>
   <pre class="code"><span class="c"># every process in the stack that exists because of MCP — servers, wrappers, bridges</span>
 ps -eo rss,args \
-  | grep -E 'bin/iris|supergateway|alexa-mcp|tv-mcp|house-mcp|ground-mcp|jarvis-bridge|elevenlabs-mcp' \
+  | grep -E 'bin/iris|mcp-server|my-mcp-server|my-bridge' \\
   | grep -v grep \
   | awk '{s+=$1; n++} END {printf "%d procs %d MB\n", n, s/1024}'</pre>
-  <p>Not counted: the agent runtime itself (Hermes), databases, unrelated daemons. The "before" figure includes some churn (clients restart servers over time); the "after" figure is stable.</p>
+  <p>Not counted: the agent runtimes themselves, databases, unrelated daemons. The "before" figure includes some churn (clients restart servers over time); the "after" figure is stable.</p>
 
   <h2>Reproduce it on your machine</h2>
   <ul>
@@ -144,7 +144,7 @@ ps -eo rss,args \
       <div><span style="font-weight:800;background:linear-gradient(180deg,#fff 15%,#ffd7dd 55%,#ff5b73 112%);-webkit-background-clip:text;background-clip:text;color:transparent">iris</span> — an Orbit Dynamics project</div>
       <nav style="display:flex;gap:20px"><a href="./">Home</a><a href="https://github.com/OrbitDynamics/iris">GitHub</a><a href="https://github.com/OrbitDynamics/iris/blob/main/LICENSE">MIT</a></nav>
     </div>
-    <div class="fine">measured 2026-12-28 · ubuntu 22.04 · 16 vcpu · 8 gb ram</div>
+    <div class="fine">measured dec 2026 · linux x86-64</div>
   </div>
 </footer>
 </body>

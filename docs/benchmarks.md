@@ -1,33 +1,33 @@
 # Benchmarks
 
-Measured **2026-12-28** on the machine where Iris runs. One snapshot, idle-ish; RSS sums fluctuate by roughly ±10 %.
+Measured in **December 2026** on the machine where Iris runs. One snapshot, idle-ish; RSS sums fluctuate by roughly ±10 %.
 
 ## Setup
 
 | | |
 |---|---|
-| Host | Ubuntu 22.04, x86-64, 16 vCPU (VM), 8 GB RAM |
-| Client | Hermes Agent, 5 profiles configured with the same 3 MCP servers (stdio) |
-| Backends | 3 Node.js MCP servers (stdio): `alexa`, `tv`, `house` |
-| Also present | one more stdio server behind a `supergateway` for a phone app, one Python bridge (`jarvis-bridge`), one Python server (`elevenlabs-mcp`) |
+| Host | a single Linux x86-64 machine |
+| Client | an agent runtime with several client profiles sharing the same three stdio MCP servers |
+| Backends | 3 MCP servers over stdio (Node.js) |
+| Also present | one stdio↔HTTP wrapper for a phone app, one Python bridge, one Python audio service |
 
-Iris was built with Blood 0.0.26 / Clang 16 for glibc 2.35 and runs as a systemd user service.
+Iris was built with Blood 0.0.26 / Clang 16 and runs as a systemd user service.
 
 ## Results
 
 | Configuration | Processes | RSS, MCP stack | Iris RSS |
 |---|---:|---:|---:|
-| Before — each profile spawns its own stdio servers, plus `supergateway` wrappers | 27 | 1,008 MB | — |
-| After — all clients point at one Iris (`stdio` backends, v0.4.0) | 8 | ~497 MB | **2.7 MB** |
+| Before — each profile spawns its own stdio servers, plus HTTP wrappers | ~30 | ~1 GB | — |
+| After — all clients point at one Iris (`stdio` backends) | 8 | ~500 MB | **~3 MB** |
 
-What changed: the 16 per-profile stdio servers (`~452 MB`) disappeared, and three `supergateway` wrappers (`~239 MB`) were replaced by three child processes spawned by Iris (`~200 MB`).
+What changed: the per-profile copies of the servers disappeared, and the stdio↔HTTP wrappers were replaced by child processes spawned by Iris.
 
-**The remaining ~490 MB is not Iris.** It is dominated by the backends themselves (three Node processes, ~60–70 MB each) plus two unrelated Python services. Iris' own cost is a ~0.9 MB binary and ~2–3 MB of RSS.
+**Most of the remaining memory is not Iris.** It is the backends themselves (each server tens of MB) plus unrelated services. Iris' own cost is a ~0.9 MB binary and ~3 MB of RSS.
 
 Also measured:
 
-- `tools/list` returns **49 tools** (from 3 backends) in ~0 s once the backends are up.
-- Cold `/mcp` request triggers backend startup + MCP handshake: ~1.2–1.7 s.
+- `tools/list` returns every tool from the three backends in ~0 s once the backends are up.
+- A cold `/mcp` request triggers backend startup + MCP handshake: ~1–2 s.
 - A `tools/call` is forwarded over stdio; the added latency is dominated by the tool itself.
 
 ## How it was measured
@@ -36,12 +36,12 @@ RSS summed from `ps` (KiB, divided by 1024), filtered by process name:
 
 ```sh
 ps -eo rss,args \
-  | grep -E 'bin/iris|supergateway|alexa-mcp|tv-mcp|house-mcp|ground-mcp|jarvis-bridge|elevenlabs-mcp' \
+  | grep -E 'bin/iris|mcp-server|my-mcp-server|my-bridge' \
   | grep -v grep \
   | awk '{s+=$1; n++} END {printf "%d procs %d MB\n", n, s/1024}'
 ```
 
-Counted in both rows: every process in the stack that exists because of MCP — servers, wrappers, bridges. Not counted: the agent runtime itself (Hermes), databases, unrelated daemons.
+Counted in both rows: every process in the stack that exists because of MCP — servers, wrappers, bridges. Not counted: the agent runtimes themselves, databases, unrelated daemons.
 
 The "before" figure includes some churn (the clients restart servers over time); the after figure is stable.
 

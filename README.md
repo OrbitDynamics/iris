@@ -22,23 +22,23 @@ Iris is a small **MCP host**: it spawns your stdio MCP servers and serves every 
 - **stdio → HTTP**, in Blood, with no `unsafe`.
 
 ```
-   stdio · alexa ──╮
-   stdio · tv ─────┼──▶  iris  ──▶  POST /mcp  (Streamable HTTP · JSON-RPC)
-   stdio · … ──────╯
+   stdio · server A ──╮
+   stdio · server B ──┼──▶  iris  ──▶  POST /mcp  (Streamable HTTP · JSON-RPC)
+   stdio · … ─────────╯
 ```
 
 ## Why
 
 A single MCP client handles a stdio server fine. The problem starts when you run *many* clients or profiles: each one spawns its own copy of every server, and the memory adds up.
 
-On our machine, with three MCP servers and five client profiles, the MCP stack was **27 processes and 1,008 MB**. Pointing the clients at one Iris instance brought it to **8 processes and ~497 MB** — and Iris itself is the smallest process in the list:
+On a real setup — three stdio MCP servers and several client profiles — the MCP stack measured **~30 processes and ~1 GB**. Pointing every client at one Iris instance brought it to **8 processes and ~500 MB**, with Iris itself the smallest process in the list:
 
 | | Before | After |
 |---|---|---|
-| Processes | 27 | 8 |
-| RSS (whole MCP stack) | 1,008 MB | ~497 MB |
-| Host process | — | **2.7 MB** (~0.9 MB binary) |
-| Tools exposed | scattered | **49**, one endpoint |
+| Processes | ~30 | 8 |
+| RSS (whole MCP stack) | ~1 GB | ~500 MB |
+| Host process | — | **~3 MB** (~0.9 MB binary) |
+| Tools exposed | scattered | every tool, one endpoint |
 
 What's left is mostly the Node backends themselves (three of them, ~60–70 MB each). The point of Iris is to stop multiplying *those*, and to stop multiplying wrappers.
 
@@ -90,7 +90,7 @@ The backends are started lazily on the first request, then kept alive. A tool na
 Any MCP client that accepts a Streamable HTTP URL:
 
 ```yaml
-# e.g. Hermes Agent (~/.hermes/config.yaml)
+# any Streamable HTTP MCP client, in YAML form
 mcp_servers:
   iris:
     url: http://127.0.0.1:8796/mcp
@@ -118,7 +118,7 @@ Run it as a user service: see [`deploy/iris.service`](deploy/iris.service).
 
 Iris is deliberately small and honest about what it does not do yet:
 
-- **Stateless.** Each HTTP request is handled independently; `Mcp-Session-Id` is not implemented, and there is no SSE stream. It works with clients that treat the server as stateless (including Hermes).
+- **Stateless.** Each HTTP request is handled independently; `Mcp-Session-Id` is not implemented, and there is no SSE stream. It works with clients that treat the server as stateless.
 - **Serialized calls.** `tools/call` blocks the reactor while the backend works: one slow tool delays the rest. Fine for personal agent stacks, not for heavy concurrency.
 - **No tool-name collision handling.** Backends' tool names are passed through as-is.
 - **No auth.** Loopback by default; `"bind": "any"` exposes every tool to your network without authentication.

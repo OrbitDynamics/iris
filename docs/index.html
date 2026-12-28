@@ -174,7 +174,7 @@ footer{ border-top:1px solid var(--line); padding:44px 0 56px; }
     </div>
     <div class="stats">
       <div class="stat hot"><b>~0.9 MB</b><span>binary</span></div>
-      <div class="stat"><b>2.7 MB</b><span>rss</span></div>
+      <div class="stat"><b>~3 MB</b><span>rss</span></div>
       <div class="stat"><b>1</b><span>endpoint</span></div>
       <div class="stat"><b>0</b><span>runtime deps</span></div>
     </div>
@@ -190,7 +190,7 @@ footer{ border-top:1px solid var(--line); padding:44px 0 56px; }
 
 <span class="p">$</span> curl -s localhost:8796/mcp -d <span class="y">'{
     "jsonrpc":"2.0","id":1,"method":"tools/list"}'</span>
-  <span class="c">{"result":{"tools":[ … 49 tools … ]}}</span></pre>
+  <span class="c">{"result":{"tools":[ … ]}}</span></pre>
   </div>
 </div>
 
@@ -202,13 +202,13 @@ footer{ border-top:1px solid var(--line); padding:44px 0 56px; }
     <div class="compare">
       <div class="card">
         <div class="tag">before</div>
-        <div class="big"><b>27</b><span>processes</span><b>1,008</b><span>MB</span></div>
-        <p class="note">3 stdio MCP servers, 5 agent profiles, plus wrappers and bridges on one machine.</p>
+        <div class="big"><b>~30</b><span>processes</span><b>~1</b><span>GB</span></div>
+        <p class="note">Three stdio MCP servers, several client profiles, plus wrappers and bridges on one machine.</p>
       </div>
       <div class="card after">
         <div class="tag">after — one iris</div>
-        <div class="big"><b>8</b><span>processes</span><b>~497</b><span>MB</span></div>
-        <p class="note">Iris itself is the smallest process in the list: <b style="color:var(--ink)">2.7 MB</b>. Most of the rest is the Node backends. <a href="benchmarks.html">Method and caveats →</a></p>
+        <div class="big"><b>8</b><span>processes</span><b>~500</b><span>MB</span></div>
+        <p class="note">Iris itself is the smallest process in the list: <b style="color:var(--ink)">~3 MB</b>. Most of the rest is the Node backends. <a href="benchmarks.html">Method and caveats →</a></p>
       </div>
     </div>
   </div>
@@ -236,9 +236,9 @@ footer{ border-top:1px solid var(--line); padding:44px 0 56px; }
       </div>
     </div>
     <div class="diagram">
-<pre>  stdio · alexa ──╮
-  stdio · tv ─────┼──▶  <b>iris</b>  ──▶  <b>POST /mcp</b>   JSON-RPC 2.0 · Streamable HTTP
-  stdio · … ──────╯                initialize · ping · tools/list · tools/call</pre>
+<pre>  stdio · server A ──╮
+  stdio · server B ──┼──▶  <b>iris</b>  ──▶  <b>POST /mcp</b>   JSON-RPC 2.0 · Streamable HTTP
+  stdio · … ─────────╯                initialize · ping · tools/list · tools/call</pre>
     </div>
   </div>
 </section>
@@ -272,7 +272,7 @@ cp iris.example.json iris.json
     </div>
 
     <div class="codewrap">
-      <pre class="code" id="c3"><span class="c"># any Streamable HTTP MCP client — e.g. Hermes Agent</span>
+      <pre class="code" id="c3"><span class="c"># any Streamable HTTP MCP client, in YAML form</span>
 mcp_servers:
   iris:
     url: http://127.0.0.1:8796/mcp
