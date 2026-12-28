@@ -1,0 +1,80 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check-test-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check
+        run: blood check
+
+      - name: Test
+        run: blood test
+
+      - name: Build
+        run: blood build
+
+      - name: Smoke test the binary
+        run: |
+          ls -la iris
+          printf '{"backends":[]}' > /tmp/empty.json
+          ./iris /tmp/empty.json &
+          pid=$!
+          ok=0
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            sleep 0.3
+            if curl -fsS http://127.0.0.1:8796/health; then ok=1; break; fi
+          done
+          kill "$pid" || true
+          test "$ok" = 1
+
+      - name: Upload binary
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: iris-linux-x86_64
+          path: iris
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check-test-build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: blood build
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" iris \
+            --title "iris $GITHUB_REF_NAME" \
+            --notes "iris $GITHUB_REF_NAME — one binary, Linux x86-64 (glibc 2.39+)."
