@@ -46,7 +46,7 @@ See [`docs/benchmarks.md`](docs/benchmarks.md) for the measurement method and ca
 
 ## Quickstart
 
-Requirements: **Blood 0.0.26** (Clang 16+, Linux x86-64-v3 or arm64). See the [Blood install guide](https://github.com/anomalyco/blood).
+Prebuilt binary: **[Releases](https://github.com/OrbitDynamics/iris/releases/latest)**. Or build from source with **Blood 0.0.26** (Clang 16+, Linux x86-64-v3 or arm64) — see the [Blood install guide](https://github.com/anomalyco/blood).
 
 ```sh
 blood pkg lock
