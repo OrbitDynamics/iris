@@ -105,7 +105,7 @@ footer{ margin-top:70px; border-top:1px solid var(--line); padding:30px 0 50px; 
   </table>
   <p>What changed: the 16 per-profile stdio servers (<b>~452 MB</b>) disappeared, and three supergateway wrappers (<b>~239 MB</b>) were replaced by three child processes spawned by Iris (<b>~200 MB</b>).</p>
 
-  <div class="hotbox"><b>The remaining ~490 MB is not Iris.</b> It is dominated by the backends themselves (three Node processes, ~60–70 MB each) plus two unrelated Python services. Iris' own cost is a <b>919 KB</b> binary and <b>~2–3 MB</b> of RSS.</div>
+  <div class="hotbox"><b>The remaining ~490 MB is not Iris.</b> It is dominated by the backends themselves (three Node processes, ~60–70 MB each) plus two unrelated Python services. Iris' own cost is a <b>~0.9 MB</b> binary and <b>~2–3 MB</b> of RSS.</div>
 
   <p>Also measured: <code style="font-family:'JetBrains Mono',monospace;font-size:13px;color:#ffd0d7">tools/list</code> returns <b>49 tools</b> from 3 backends in ~0 s once the backends are up; a cold request triggers backend startup + MCP handshake in <b>~1.2–1.7 s</b>.</p>
 

@@ -22,7 +22,7 @@ Iris was built with Blood 0.0.26 / Clang 16 for glibc 2.35 and runs as a systemd
 
 What changed: the 16 per-profile stdio servers (`~452 MB`) disappeared, and three `supergateway` wrappers (`~239 MB`) were replaced by three child processes spawned by Iris (`~200 MB`).
 
-**The remaining ~490 MB is not Iris.** It is dominated by the backends themselves (three Node processes, ~60–70 MB each) plus two unrelated Python services. Iris' own cost is a 919 KB binary and ~2–3 MB of RSS.
+**The remaining ~490 MB is not Iris.** It is dominated by the backends themselves (three Node processes, ~60–70 MB each) plus two unrelated Python services. Iris' own cost is a ~0.9 MB binary and ~2–3 MB of RSS.
 
 Also measured:
 

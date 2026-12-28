@@ -1,6 +1,6 @@
 namespace iris
 
-// v0.4.0 - stdio backends: Iris spawns the MCP servers directly and owns their pipes.
+// v0.5.0 - stdio backends, config file: per-backend cwd, port, bind, optional config path argument.
 
 // Iris: a small MCP host. It spawns stdio MCP backends and serves them through one HTTP endpoint.
 
@@ -8,11 +8,14 @@ namespace iris
 pub struct BackendCfg {
  pub name: str
  pub argv: Vec<str>
+ pub cwd: Option<str> = .None
 }
 
 @derive(std.Json)
 pub struct Config {
  pub backends: Vec<BackendCfg>
+ pub port: Option<u16> = .None
+ pub bind: Option<str> = .None
 }
 
 struct Backend {
@@ -146,6 +149,9 @@ fn tool_names(tools: [str]) -> Vec<str> {
 
 fn start_backend(cfg: BackendCfg) -> Option<Backend> needs { std.sys.Process } {
  let cmd = std.sys.argv_command(cfg.argv.clone())
+ if cfg.cwd is .Some(dir) {
+  std.sys.in_dir(mut cmd, dir)
+ }
  let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return .None }
  let b = Backend {
   name: cfg.name.clone(),
@@ -239,8 +245,7 @@ fn call_tool(mut st: State, name: str, text: str, id: str) -> str {
  "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"unknown tool: $name\"}}"
 }
 
-layer App.Mcp(state: std.sync.Shared<std.sync.Mutex<State>>): http.App needs { std.sys.Process, std.sys.Fs } {
- let config_path: str = "iris.json"
+layer App.Mcp(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str): http.App needs { std.sys.Process, std.sys.Fs } {
 
  fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
   b.add(.Post, "/mcp", 0)?
@@ -275,11 +280,35 @@ fn close_state(move st: State) needs { std.sys.Process } {
  }
 }
 
+fn listen_config(path: str) -> (u16, u32) needs { std.sys.Fs } {
+ let fallback = (8796u16, http.LOOPBACK)
+ let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return fallback, std.Malformed { .. } => return fallback }
+ let cfg = std.json.decode<Config>(text) catch { std.json.Bad { .. } => return fallback }
+ let port = cfg.port ?? 8796u16
+ let addr = if cfg.bind is .Some(b) {
+  if b == "any" { http.ANY_ADDR } else { http.LOOPBACK }
+ } else {
+  http.LOOPBACK
+ }
+ (port, addr)
+}
+
 pub fn main() {
  let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { backends: [], ready: false })
- provide { std.sys.Host, App.Mcp(state) } {
-  std.sys.Stdio.eprintln("iris on http://127.0.0.1:8796/mcp")
-  http.serve(8796) catch {
+ let config_path: str = "iris.json"
+ let port: u16 = 8796u16
+ let addr: u32 = http.LOOPBACK
+ provide { std.sys.Host } {
+  let args = std.os.args()
+  if args.len() > 0 { config_path = args[0].clone() }
+  let (p, a) = listen_config(config_path)
+  port = p
+  addr = a
+ }
+ provide { std.sys.Host, App.Mcp(state, config_path) } {
+  let where = if addr == http.ANY_ADDR { "0.0.0.0" } else { "127.0.0.1" }
+  std.sys.Stdio.eprintln("iris on http://${where}:$port/mcp")
+  http.serve_with(port, http.ServeOptions { addr: addr }, { _ => .Continue }) catch {
    std.sys.IoError { .. } => std.sys.Stdio.eprintln("iris: listen failed"),
    _ => std.sys.Stdio.eprintln("iris: route conflict"),
   }
