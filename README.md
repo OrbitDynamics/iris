@@ -82,8 +82,9 @@ cp iris.example.json iris.json
 | `backends[].cwd` | Optional working directory for the command. |
 | `port` | Optional, default `8796`. |
 | `bind` | Optional: `"loopback"` (default, `127.0.0.1`) or `"any"` (`0.0.0.0`). |
+| `timeout_ms` | Optional, default `30000`. If a tool call exceeds it, or the backend dies, that backend is restarted and the call returns an error. |
 
-The backends are started lazily on the first request, then kept alive. A tool name is routed back to the backend that declared it.
+The backends are started lazily on the first request (with the same timeout for the handshake), then kept alive. A tool name is routed back to the backend that declared it. If a backend stops answering or disappears, Iris restarts it and fails that one call.
 
 ### Point a client at it
 
@@ -119,7 +120,7 @@ Run it as a user service: see [`deploy/iris.service`](deploy/iris.service).
 Iris is deliberately small and honest about what it does not do yet:
 
 - **Stateless.** Each HTTP request is handled independently; `Mcp-Session-Id` is not implemented, and there is no SSE stream. It works with clients that treat the server as stateless.
-- **Serialized calls.** `tools/call` blocks the reactor while the backend works: one slow tool delays the rest. Fine for personal agent stacks, not for heavy concurrency.
+- **Serialized calls.** `tools/call` blocks the reactor while the backend works: one slow tool delays the rest. Fine for personal agent stacks, not for heavy concurrency. A backend that hangs is killed after `timeout_ms` (default 30 s) and restarted for the next call.
 - **No tool-name collision handling.** Backends' tool names are passed through as-is.
 - **No auth.** Loopback by default; `"bind": "any"` exposes every tool to your network without authentication.
 - **Pre-alpha Blood.** Pin the toolchain (0.0.26). Built on glibc 2.35+; rebuild on older distros or set `BLOOD_CPU=generic` for CPUs without AVX2.

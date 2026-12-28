@@ -294,7 +294,7 @@ curl -s http://127.0.0.1:8796/mcp -H <span class="p">'Content-Type: application/
         <h3>Limitations (alpha)</h3>
         <ul>
           <li><b>Stateless.</b> No <code>Mcp-Session-Id</code>, no SSE. Works with clients that treat the server as stateless.</li>
-          <li><b>Serialized calls.</b> One slow tool delays the rest.</li>
+          <li><b>Serialized calls.</b> One slow tool delays the rest (hung backends are killed after <code>timeout_ms</code> and restarted).</li>
           <li><b>No name-collision handling</b> between backends.</li>
           <li><b>No auth.</b> Loopback by default; <code>"bind": "any"</code> exposes every tool without authentication.</li>
           <li><b>Pre-alpha Blood.</b> Pin the toolchain (0.0.26).</li>
@@ -305,7 +305,6 @@ curl -s http://127.0.0.1:8796/mcp -H <span class="p">'Content-Type: application/
         <ul>
           <li>Session support and SSE responses.</li>
           <li>Real concurrency: per-backend workers, non-blocking child reads.</li>
-          <li>Supervision: restart a dead backend, timeouts, health.</li>
           <li>Per-backend <code>env</code>, optional auth tokens.</li>
           <li>Backends written in Blood — the next 200 MB.</li>
         </ul>
