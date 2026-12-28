@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>benchmarks — iris</title>
+<meta name="description" content="How iris was measured: 27 processes / 1,008 MB of MCP stack down to 8 / ~497 MB, with an iris host of 2.7 MB.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<style>
+@font-face { font-family:'Inter'; src:url('fonts/inter-latin-400-normal.woff2') format('woff2'); font-weight:400; font-display:swap; }
+@font-face { font-family:'Inter'; src:url('fonts/inter-latin-500-normal.woff2') format('woff2'); font-weight:500; font-display:swap; }
+@font-face { font-family:'Inter'; src:url('fonts/inter-latin-600-normal.woff2') format('woff2'); font-weight:600; font-display:swap; }
+@font-face { font-family:'Inter'; src:url('fonts/inter-latin-700-normal.woff2') format('woff2'); font-weight:700; font-display:swap; }
+@font-face { font-family:'Inter'; src:url('fonts/inter-latin-800-normal.woff2') format('woff2'); font-weight:800; font-display:swap; }
+@font-face { font-family:'JetBrains Mono'; src:url('fonts/jetbrains-mono-latin-400-normal.woff2') format('woff2'); font-weight:400; font-display:swap; }
+@font-face { font-family:'JetBrains Mono'; src:url('fonts/jetbrains-mono-latin-500-normal.woff2') format('woff2'); font-weight:500; font-display:swap; }
+:root{
+  --bg:#090607; --ink:#f4ecee; --muted:#a6969a; --faint:#7c6d71;
+  --line:rgba(255,255,255,.085); --panel:rgba(255,255,255,.035);
+  --accent:#ff3355; --pink:#ff5b73; --coral:#ff8a3d; --violet:#8b5cf6;
+}
+*{ box-sizing:border-box; margin:0; padding:0; }
+body{
+  background:var(--bg); color:var(--ink);
+  font-family:'Inter', system-ui, sans-serif; font-size:16px; line-height:1.65;
+  -webkit-font-smoothing:antialiased;
+  background-image:
+    radial-gradient(900px 700px at -8% 110%, rgba(225,29,72,.26), transparent 65%),
+    radial-gradient(800px 620px at 105% -10%, rgba(139,92,246,.14), transparent 65%);
+  background-attachment: fixed;
+}
+a{ color:inherit; text-decoration:none; }
+.wrap{ max-width:920px; margin:0 auto; padding:0 28px; }
+.nav{ position:sticky; top:0; z-index:10; backdrop-filter:blur(12px); background:rgba(9,6,7,.72); border-bottom:1px solid var(--line); }
+.nav .wrap{ max-width:1120px; display:flex; align-items:center; justify-content:space-between; height:64px; }
+.brand{ display:flex; align-items:center; font-weight:800; font-size:21px; letter-spacing:-0.5px;
+  background:linear-gradient(180deg,#fff 15%, #ffd7dd 55%, #ff5b73 112%); -webkit-background-clip:text; background-clip:text; color:transparent; }
+.links{ display:flex; align-items:center; gap:26px; font-size:14.5px; color:var(--muted); }
+.links a:hover{ color:var(--ink); }
+.links .gh{ color:var(--ink); border:1px solid var(--line); padding:7px 13px; border-radius:9px; background:var(--panel); }
+.links .gh:hover{ border-color:rgba(255,51,85,.5); }
+@media (max-width:760px){ .links a:not(.gh){ display:none; } }
+.kicker{ margin-top:64px; font-family:'JetBrains Mono', monospace; font-size:12px; letter-spacing:2.2px; text-transform:uppercase; color:var(--pink); }
+h1{ margin-top:12px; font-size:clamp(34px, 5vw, 52px); letter-spacing:-1.8px; line-height:1.05; font-weight:800;
+  background:linear-gradient(180deg,#fff 15%, #ffd7dd 60%, #ff5b73 115%); -webkit-background-clip:text; background-clip:text; color:transparent; }
+.lead{ margin-top:16px; color:var(--muted); font-size:17.5px; max-width:720px; }
+h2{ margin-top:48px; font-size:22px; letter-spacing:-0.4px; font-weight:600; }
+p{ margin-top:12px; color:var(--muted); }
+p b{ color:var(--ink); font-weight:500; }
+table{ margin-top:18px; width:100%; border-collapse:collapse; font-size:14.5px; }
+th, td{ text-align:left; padding:11px 12px; border-bottom:1px solid var(--line); vertical-align:top; }
+th{ font-family:'JetBrains Mono', monospace; font-size:11px; letter-spacing:1.4px; text-transform:uppercase; color:var(--faint); font-weight:400; }
+td{ color:var(--muted); }
+td b{ color:var(--ink); font-weight:500; }
+td.num{ font-family:'JetBrains Mono', monospace; color:var(--ink); white-space:nowrap; }
+tr.hot td{ color:var(--ink); }
+tr.hot td b{ color:#fff; }
+.hotbox{ border:1px solid rgba(255,51,85,.35); background:rgba(255,51,85,.07); border-radius:13px; padding:18px 20px; margin-top:18px; font-size:15px; color:#e9d5d9; }
+pre.code{ margin-top:16px; background:#0c0708; border:1px solid var(--line); border-radius:13px; padding:16px 18px; overflow-x:auto;
+  font-family:'JetBrains Mono', monospace; font-size:12.8px; line-height:1.75; color:#d9c6ca; }
+pre.code .c{ color:#7c6d71; }
+ul{ margin-top:12px; padding-left:20px; }
+li{ margin-top:8px; color:var(--muted); }
+li b{ color:var(--ink); font-weight:500; }
+footer{ margin-top:70px; border-top:1px solid var(--line); padding:30px 0 50px; }
+.foot{ display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; font-size:14px; color:var(--muted); }
+.foot a:hover{ color:var(--ink); }
+.fine{ margin-top:14px; font-family:'JetBrains Mono', monospace; font-size:11.5px; color:var(--faint); }
+</style>
+</head>
+<body>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="./">iris</a>
+    <nav class="links">
+      <a href="./#why">Why</a>
+      <a href="./#how">How it works</a>
+      <a href="./#start">Quickstart</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a class="gh" href="https://github.com/OrbitDynamics/iris">GitHub ↗</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="kicker">benchmarks</div>
+  <h1>What Iris saved, measured.</h1>
+  <p class="lead">One snapshot, <b>2026-12-28</b>, on the machine where Iris runs. RSS sums fluctuate by roughly ±10 %.</p>
+
+  <h2>Setup</h2>
+  <table>
+    <tr><th>Item</th><th>Detail</th></tr>
+    <tr><td>Host</td><td>Ubuntu 22.04, x86-64, 16 vCPU (VM), 8 GB RAM</td></tr>
+    <tr><td>Client</td><td>Hermes Agent, 5 profiles configured with the same 3 MCP servers (stdio)</td></tr>
+    <tr><td>Backends</td><td>3 Node.js MCP servers (stdio): alexa, tv, house</td></tr>
+    <tr><td>Also present</td><td>one more stdio server behind a <b>supergateway</b> for a phone app, one Python bridge (<b>jarvis-bridge</b>), one Python server (<b>elevenlabs-mcp</b>)</td></tr>
+    <tr><td>Build</td><td>Blood 0.0.26 / Clang 16, glibc 2.35, run as a systemd user service</td></tr>
+  </table>
+
+  <h2>Results</h2>
+  <table>
+    <tr><th>Configuration</th><th>Processes</th><th>RSS, MCP stack</th><th>Iris RSS</th></tr>
+    <tr><td>Before — each profile spawns its own stdio servers, plus supergateway wrappers</td><td class="num">27</td><td class="num">1,008 MB</td><td class="num">—</td></tr>
+    <tr class="hot"><td><b>After — all clients point at one Iris</b> (stdio backends)</td><td class="num"><b>8</b></td><td class="num"><b>~497 MB</b></td><td class="num"><b>2.7 MB</b></td></tr>
+  </table>
+  <p>What changed: the 16 per-profile stdio servers (<b>~452 MB</b>) disappeared, and three supergateway wrappers (<b>~239 MB</b>) were replaced by three child processes spawned by Iris (<b>~200 MB</b>).</p>
+
+  <div class="hotbox"><b>The remaining ~490 MB is not Iris.</b> It is dominated by the backends themselves (three Node processes, ~60–70 MB each) plus two unrelated Python services. Iris' own cost is a <b>919 KB</b> binary and <b>~2–3 MB</b> of RSS.</div>
+
+  <p>Also measured: <code style="font-family:'JetBrains Mono',monospace;font-size:13px;color:#ffd0d7">tools/list</code> returns <b>49 tools</b> from 3 backends in ~0 s once the backends are up; a cold request triggers backend startup + MCP handshake in <b>~1.2–1.7 s</b>.</p>
+
+  <h2>How it was measured</h2>
+  <p>RSS summed from <code style="font-family:'JetBrains Mono',monospace;font-size:13px;color:#ffd0d7">ps</code> (KiB, divided by 1024), filtered by process name:</p>
+  <pre class="code"><span class="c"># every process in the stack that exists because of MCP — servers, wrappers, bridges</span>
+ps -eo rss,args \
+  | grep -E 'bin/iris|supergateway|alexa-mcp|tv-mcp|house-mcp|ground-mcp|jarvis-bridge|elevenlabs-mcp' \
+  | grep -v grep \
+  | awk '{s+=$1; n++} END {printf "%d procs %d MB\n", n, s/1024}'</pre>
+  <p>Not counted: the agent runtime itself (Hermes), databases, unrelated daemons. The "before" figure includes some churn (clients restart servers over time); the "after" figure is stable.</p>
+
+  <h2>Reproduce it on your machine</h2>
+  <ul>
+    <li>Measure your MCP stack (adapt the grep list to your servers):</li>
+  </ul>
+  <pre class="code">ps -eo rss,args | grep -E 'supergateway|my-mcp-server' | grep -v grep \
+  | awk '{s+=$1; n++} END {printf "%d procs %d MB\n", n, s/1024}'</pre>
+  <ul>
+    <li>Move your servers into <code style="font-family:'JetBrains Mono',monospace;font-size:13px;color:#ffd0d7">iris.json</code> and point your MCP clients at <code style="font-family:'JetBrains Mono',monospace;font-size:13px;color:#ffd0d7">http://127.0.0.1:8796/mcp</code>.</li>
+    <li>Measure again. Expect Iris to cost a couple of MB; the saving is the copies you no longer spawn, plus every wrapper removed.</li>
+  </ul>
+
+  <h2>Caveats</h2>
+  <ul>
+    <li>One machine, one moment; not a formal benchmark suite.</li>
+    <li>RSS sums overcount shared pages slightly.</li>
+    <li>The gain depends on how many copies of each server your setup spawns today. With a single client and a single server, Iris adds a process rather than removing any.</li>
+    <li>These are Node backends; a backend written in Blood would cut the largest remaining line item. That is the next experiment.</li>
+  </ul>
+</main>
+
+<footer>
+  <div class="wrap" style="max-width:920px">
+    <div class="foot">
+      <div><span style="font-weight:800;background:linear-gradient(180deg,#fff 15%,#ffd7dd 55%,#ff5b73 112%);-webkit-background-clip:text;background-clip:text;color:transparent">iris</span> — an Orbit Dynamics project</div>
+      <nav style="display:flex;gap:20px"><a href="./">Home</a><a href="https://github.com/OrbitDynamics/iris">GitHub</a><a href="https://github.com/OrbitDynamics/iris/blob/main/LICENSE">MIT</a></nav>
+    </div>
+    <div class="fine">measured 2026-12-28 · ubuntu 22.04 · 16 vcpu · 8 gb ram</div>
+  </div>
+</footer>
+</body>
+</html>
