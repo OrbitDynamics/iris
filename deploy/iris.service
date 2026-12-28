@@ -1,0 +1,14 @@
+[Unit]
+Description=iris — MCP host (Blood)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart=%h/bin/iris
+Restart=on-failure
+RestartSec=2
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

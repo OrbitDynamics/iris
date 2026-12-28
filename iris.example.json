@@ -1,0 +1,6 @@
+{
+  "backends": [
+    { "name": "time", "argv": ["uvx", "mcp-server-time"] },
+    { "name": "filesystem", "argv": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"] }
+  ]
+}

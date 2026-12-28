@@ -1,0 +1,309 @@
+namespace iris
+
+// v0.4.0 - stdio backends: Iris spawns the MCP servers directly and owns their pipes.
+
+// Iris: a small MCP host. It spawns stdio MCP backends and serves them through one HTTP endpoint.
+
+@derive(std.Json)
+pub struct BackendCfg {
+ pub name: str
+ pub argv: Vec<str>
+}
+
+@derive(std.Json)
+pub struct Config {
+ pub backends: Vec<BackendCfg>
+}
+
+struct Backend {
+ name: str
+ child: std.sys.IoChild
+ tools: Vec<str>
+ names: Vec<str>
+ buf: std.bytes.Bytes
+}
+
+struct State {
+ backends: Vec<Backend>
+ ready: bool
+}
+
+fn bytes_str(b: [u8]) -> str {
+ std.text.from_utf8_slice(b) ?? ""
+}
+
+fn line_end(b: [u8]) -> Option<u64> {
+ for i in 0..b.len() {
+  if b[i] == 10 { return .Some(i) }
+ }
+ .None
+}
+
+fn contains_name(xs: [str], name: str) -> bool {
+ for x in xs {
+  if x == name { return true }
+ }
+ false
+}
+
+fn scan_after(text: str, key: str) -> Option<str> {
+ let at = text.find(key) catch { NotFound { .. } => return .None }
+ let rest = text[at + key.len()..]
+ let end = rest.find("\"") catch { NotFound { .. } => return .None }
+ .Some(rest[0..end].clone())
+}
+
+fn scan_id(text: str) -> str {
+ let from: u64 = 0
+ let value_at: u64 = 0
+ let found = false
+ loop {
+  let i = text.find_from("\"id\":", from) catch { NotFound { .. } => break }
+  value_at = i + 5
+  found = true
+  from = i + 5
+ }
+ if !found { return "null" }
+ let rest = text[value_at..].trim()
+ let end: u64 = 0
+ for c in rest.chars() {
+  if c == 44 || c == 125 || c == 32 { break }
+  end += 1
+ }
+ rest[0..end].clone()
+}
+
+fn send_raw(mut b: Backend, text: str) -> bool {
+ let frame = std.bytes.Bytes.new()
+ frame.push_str(text)
+ frame.push_byte(10)
+ b.child.write_all(frame.view_of()) catch { std.sys.IoError { .. } => return false }
+ true
+}
+
+fn read_line(mut b: Backend) -> Option<str> {
+ loop {
+  if line_end(b.buf.view_of()) is .Some(end) {
+   let line = bytes_str(b.buf.view_of()[0..end])
+   b.buf.consume(end + 1)
+   return .Some(line)
+  }
+  let chunk = std.bytes.Bytes.new()
+  let n = b.child.read_stdout_some(mut chunk) catch { std.sys.IoError { .. } => return .None }
+  if n == 0 { return .None }
+  b.buf.push_bytes(chunk.view_of())
+ }
+}
+
+fn extract_tools(reply: str) -> Vec<str> {
+ let out: Vec<str> = []
+ let at = reply.find("\"tools\":[") catch { NotFound { .. } => return out }
+ let bytes = std.bytes.of_str(reply)
+ let idx = at + 9
+ let start = idx
+ let depth: u64 = 0
+ let in_str = false
+ let esc = false
+ while idx < bytes.len() {
+  let c = bytes[idx]
+  if in_str {
+   if esc {
+    esc = false
+   } else if c == 92 {
+    esc = true
+   } else if c == 34 {
+    in_str = false
+   }
+  } else if c == 34 {
+   in_str = true
+  } else if c == 123 {
+   if depth == 0 { start = idx }
+   depth += 1
+  } else if c == 125 {
+   if depth > 0 {
+    depth -= 1
+    if depth == 0 {
+     out.push(bytes_str(bytes[start..idx + 1]))
+    }
+   }
+  } else if c == 93 && depth == 0 {
+   break
+  }
+  idx += 1
+ }
+ out
+}
+
+fn tool_names(tools: [str]) -> Vec<str> {
+ let out: Vec<str> = []
+ for t in tools {
+  if scan_after(t, "\"name\":\"") is .Some(name) {
+   out.push(name.clone())
+  }
+ }
+ out
+}
+
+fn start_backend(cfg: BackendCfg) -> Option<Backend> needs { std.sys.Process } {
+ let cmd = std.sys.argv_command(cfg.argv.clone())
+ let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return .None }
+ let b = Backend {
+  name: cfg.name.clone(),
+  child: child,
+  tools: [],
+  names: [],
+  buf: std.bytes.Bytes.new(),
+ }
+ let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"iris\",\"version\":\"0.2.0\"}}}"
+ if !send_raw(mut b, init) { return .Some(b) }
+ let got = false
+ while read_line(mut b) is .Some(line) {
+  if scan_id(line) == "1" { got = true; break }
+ }
+ if !got { return .Some(b) }
+ let _ = send_raw(mut b, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+ let _ = send_raw(mut b, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
+ let reply = ""
+ while read_line(mut b) is .Some(line) {
+  if scan_id(line) == "2" { reply = line.clone(); break }
+ }
+ if reply.len() == 0 { return .Some(b) }
+ let tools = extract_tools(reply)
+ let names = tool_names(tools.view_of())
+ let made = b
+ made.tools = tools
+ made.names = names
+ .Some(made)
+}
+
+fn init_into(path: str, mut out: Vec<Backend>) -> bool needs { std.sys.Fs, std.sys.Process } {
+ let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
+ let cfg = std.json.decode<Config>(text) catch { std.json.Bad { .. } => return false }
+ loop {
+  let c = cfg.backends.pop() catch { NotFound { .. } => break }
+  if start_backend(c) is .Some(b) {
+   out.push(move b)
+  }
+ }
+ true
+}
+
+fn handle_rpc(mut st: State, body: [u8]) -> str {
+ let text = bytes_str(body)
+ let method = scan_after(text, "\"method\":\"") ?? ""
+ let id = scan_id(text)
+ if method == "notifications/initialized" || method == "notifications/cancelled" {
+  return ""
+ }
+ if method == "initialize" {
+  return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"iris\",\"version\":\"0.2.0\"}}}"
+ }
+ if method == "ping" {
+  return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}"
+ }
+ if method == "tools/list" {
+  let all: Vec<str> = []
+  for b in st.backends {
+   for t in b.tools {
+    all.push(t.clone())
+   }
+  }
+  let joined = std.text.join(all, ",")
+  return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"tools\":[$joined]}}"
+ }
+ if method == "tools/call" {
+  let name = scan_after(text, "\"name\":\"") ?? ""
+  return call_tool(mut st, name, text, id)
+ }
+ "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
+}
+
+fn call_tool(mut st: State, name: str, text: str, id: str) -> str {
+ for i in 0..st.backends.len() {
+  if contains_name(st.backends[i].names, name) {
+   if !send_raw(mut st.backends[i], text) {
+    return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"backend write failed\"}}"
+   }
+   let tries: u64 = 0
+   while tries < 2000 {
+    tries += 1
+    if read_line(mut st.backends[i]) is .Some(line) {
+     if scan_id(line) == id { return line }
+    } else {
+     return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"backend closed\"}}"
+    }
+   }
+   return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"backend timeout\"}}"
+  }
+ }
+ "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"unknown tool: $name\"}}"
+}
+
+layer App.Mcp(state: std.sync.Shared<std.sync.Mutex<State>>): http.App needs { std.sys.Process, std.sys.Fs } {
+ let config_path: str = "iris.json"
+
+ fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+  b.add(.Post, "/mcp", 0)?
+  b.add(.Get, "/health", 1)?
+ }
+
+ fn handle(mut req: http.Request) -> http.Response {
+  if http.unmatched_response(req) is .Some(answer) { return answer }
+  if req.route_id == 1 {
+   let answer = std.sync.Shared.with_mutex(state, { st => "{\"status\":\"ok\"}" })
+   return http.Response.text(200, answer).with_content_type("application/json")
+  }
+  let body = http.Request.body_bytes(req)
+  let answer = std.sync.Shared.with_mutex(state, { mut st =>
+   if !st.ready {
+    st.ready = true
+    let _ = init_into(config_path, mut st.backends)
+   }
+   handle_rpc(mut st, body)
+  })
+  if answer.len() == 0 {
+   http.Response.empty(202)
+  } else {
+   http.Response.text(200, answer).with_content_type("application/json")
+  }
+ }
+}
+
+fn close_state(move st: State) needs { std.sys.Process } {
+ std.Vec.drain_with(move st.backends) { move b =>
+  std.sys.IoChild.abort(move b.child)
+ }
+}
+
+pub fn main() {
+ let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { backends: [], ready: false })
+ provide { std.sys.Host, App.Mcp(state) } {
+  std.sys.Stdio.eprintln("iris on http://127.0.0.1:8796/mcp")
+  http.serve(8796) catch {
+   std.sys.IoError { .. } => std.sys.Stdio.eprintln("iris: listen failed"),
+   _ => std.sys.Stdio.eprintln("iris: route conflict"),
+  }
+ }
+ provide { std.sys.Host } {
+  std.sync.Shared.release_mutex_with(move state, { move st => close_state(move st) })
+ }
+}
+
+test "scan_id reads the top-level id after a result with many fields" {
+ let line = r#"{"result":{"tools":[{"name":"x","inputSchema":{"type":"object","properties":{"id":{"type":"string"}}}}]},"jsonrpc":"2.0","id":2}"#
+ assert scan_id(line) == "2"
+}
+
+test "scan_after reads a string field" {
+ let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#
+ assert (scan_after(body, "\"method\":\"") ?? "") == "tools/list"
+}
+
+test "extract_tools splits tool objects and reads their names" {
+ let reply = r#"{"result":{"tools":[{"name":"a"},{"name":"b"}]}}"#
+ let tools = extract_tools(reply)
+ assert tools.len() == 2
+ let names = tool_names(tools.view_of())
+ assert names.len() == 2
+ assert (names.get(0) ?? "") == "a"
+}

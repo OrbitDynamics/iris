@@ -1,0 +1,132 @@
+<p align="center">
+  <img src="assets/banner.png" alt="iris — one endpoint. every MCP server." width="100%">
+</p>
+
+<h1 align="center">iris</h1>
+
+<p align="center"><em>One endpoint. Every MCP server. Written in <a href="https://blood-lang.org">Blood</a>.</em></p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-f43f5e"></a>
+  <img alt="Blood 0.0.26" src="https://img.shields.io/badge/Blood-0.0.26-f43f5e">
+  <img alt="binary 919 KB" src="https://img.shields.io/badge/binary-919%20KB-f43f5e">
+  <img alt="RSS ~3 MB" src="https://img.shields.io/badge/RSS-~3%20MB-f43f5e">
+</p>
+
+Iris is a small **MCP host**: it spawns your stdio MCP servers and serves every tool they expose behind a single HTTP endpoint. Instead of every agent client spawning its own copy of every server, one tiny Blood binary owns the child processes and answers `POST /mcp` for all of them.
+
+- **919 KB** native binary, **~2–3 MB** RSS.
+- **Zero runtime dependencies.** One process, one config file.
+- **stdio → HTTP**, in Blood, with no `unsafe`.
+
+```
+   stdio · alexa ──╮
+   stdio · tv ─────┼──▶  iris  ──▶  POST /mcp  (Streamable HTTP · JSON-RPC)
+   stdio · … ──────╯
+```
+
+## Why
+
+A single MCP client handles a stdio server fine. The problem starts when you run *many* clients or profiles: each one spawns its own copy of every server, and the memory adds up.
+
+On our machine, with three MCP servers and five client profiles, the MCP stack was **27 processes and 1,008 MB**. Pointing the clients at one Iris instance brought it to **8 processes and ~497 MB** — and Iris itself is the smallest process in the list:
+
+| | Before | After |
+|---|---|---|
+| Processes | 27 | 8 |
+| RSS (whole MCP stack) | 1,008 MB | ~497 MB |
+| Host process | — | **2.7 MB** (919 KB binary) |
+| Tools exposed | scattered | **49**, one endpoint |
+
+What's left is mostly the Node backends themselves (three of them, ~60–70 MB each). The point of Iris is to stop multiplying *those*, and to stop multiplying wrappers.
+
+See [`docs/benchmarks.md`](docs/benchmarks.md) for the measurement method and caveats.
+
+## Quickstart
+
+Requirements: **Blood 0.0.26** (Clang 16+, Linux x86-64-v3 or arm64). See the [Blood install guide](https://github.com/anomalyco/blood).
+
+```sh
+blood pkg lock
+blood build            # -> ./iris  (919 KB)
+cp iris.example.json iris.json
+./iris                 # iris on http://127.0.0.1:8796/mcp
+```
+
+`iris` listens on `127.0.0.1:8796`:
+
+- `POST /mcp` — MCP over HTTP (JSON-RPC 2.0).
+- `GET /health` — `{"status":"ok"}`.
+
+### Configure the backends
+
+`iris.json` (read from the working directory):
+
+```json
+{
+  "backends": [
+    { "name": "time",       "argv": ["uvx", "mcp-server-time"] },
+    { "name": "filesystem", "argv": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"] }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Backend label (for your own reference; tool names come from the servers) |
+| `argv` | Command to run. The server must speak MCP over stdio. |
+
+The backends are started lazily on the first request, then kept alive. A tool name is routed back to the backend that declared it.
+
+### Point a client at it
+
+Any MCP client that accepts a Streamable HTTP URL:
+
+```yaml
+# e.g. Hermes Agent (~/.hermes/config.yaml)
+mcp_servers:
+  iris:
+    url: http://127.0.0.1:8796/mcp
+```
+
+```sh
+curl -s http://127.0.0.1:8796/mcp -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+## What it speaks
+
+`initialize`, `notifications/initialized`, `ping`, `tools/list`, and `tools/call`. Something like:
+
+```
+POST /mcp   {"jsonrpc":"2.0","id":7,"method":"tools/call",
+             "params":{"name":"echo","arguments":{"text":"hi"}}}
+```
+
+is routed to the backend that owns `echo`, and its JSON-RPC response comes back as `application/json`.
+
+Run it as a user service: see [`deploy/iris.service`](deploy/iris.service).
+
+## Limitations (alpha)
+
+Iris is deliberately small and honest about what it does not do yet:
+
+- **Stateless.** Each HTTP request is handled independently; `Mcp-Session-Id` is not implemented, and there is no SSE stream. It works with clients that treat the server as stateless (including Hermes).
+- **Serialized calls.** `tools/call` blocks the reactor while the backend works: one slow tool delays the rest. Fine for personal agent stacks, not for heavy concurrency.
+- **No tool-name collision handling.** Backends' tool names are passed through as-is.
+- **Fixed address.** `127.0.0.1:8796`, and `iris.json` is read from the working directory.
+- **Pre-alpha Blood.** Pin the toolchain (0.0.26). Built on glibc 2.35+; rebuild on older distros or set `BLOOD_CPU=generic` for CPUs without AVX2.
+
+## Roadmap
+
+- Session support (`Mcp-Session-Id`) and SSE responses.
+- Real concurrency (per-backend workers, non-blocking child reads).
+- Backend supervision (restart on exit) and health reporting.
+- Request-body limits and optional auth for non-loopback binds.
+- Rewrite the hot parts of our own MCP servers in Blood (that's where the next 200 MB are).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+<p align="center"><img src="assets/logo.png" alt="iris" width="120"></p>
