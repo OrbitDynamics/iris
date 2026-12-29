@@ -121,7 +121,7 @@ Run it as a user service: see [`deploy/iris.service`](deploy/iris.service).
 
 Iris is deliberately small and honest about what it does not do yet:
 
-- **Stateless.** Each HTTP request is handled independently; `Mcp-Session-Id` is not implemented, and there is no SSE stream. It works with clients that treat the server as stateless.
+- **Sessions in memory.** `initialize` answers with an `Mcp-Session-Id`; later requests may echo it (unknown ids get `404`), and `DELETE /mcp` closes it. Sessions are not persisted: after a restart clients re-initialize. `GET /mcp` (server-initiated stream) returns `405`; `POST` replies are JSON, or a single SSE `message` event when the client accepts only `text/event-stream`.
 - **Per-backend queueing.** Calls to the same backend run one at a time over its stdio stream; different backends run in parallel on a small worker pool, so a slow tool does not block `tools/list` or other backends. A hung backend is killed after `timeout_ms` and restarted.
 - **No tool-name collision handling.** Backends' tool names are passed through as-is.
 - **Single bearer token.** Auth is one shared secret (`token` in the config) checked on `/mcp`; there is no per-client or per-tool authorization. `"bind": "any"` without a token exposes every tool to your network.
@@ -129,7 +129,6 @@ Iris is deliberately small and honest about what it does not do yet:
 
 ## Roadmap
 
-- Session support (`Mcp-Session-Id`) and SSE responses.
 - Backend supervision (restart on exit) and health reporting.
 - Request-body limits and optional auth for non-loopback binds.
 - Rewrite the hot parts of our own MCP servers in Blood (that's where the next 200 MB are).

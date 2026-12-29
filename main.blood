@@ -1,6 +1,6 @@
 namespace iris
 
-// v0.8.0 - per-backend env, optional bearer token for /mcp.
+// v0.9.0 - MCP sessions: Mcp-Session-Id on initialize, DELETE closes, SSE-framed replies on request.
 
 // Iris: a small MCP host. It spawns stdio MCP backends and serves them through one HTTP endpoint.
 
@@ -38,6 +38,8 @@ struct State {
  slots: Vec<Slot>
  ready: bool
  timeout_ns: u64
+ sessions: Vec<str>
+ session_counter: u64
 }
 
 enum LineRead {
@@ -182,7 +184,7 @@ fn start_backend(cfg: BackendCfg, timeout_ns: u64) -> Option<Slot> needs { std.s
  let b = BackendIo { child: child, buf: std.bytes.Bytes.new() }
  let tools: Vec<str> = []
  let names: Vec<str> = []
- let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"iris\",\"version\":\"0.8.0\"}}}"
+ let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"iris\",\"version\":\"0.9.0\"}}}"
  if send_raw(mut b, init) {
   let got = false
   loop {
@@ -312,12 +314,11 @@ fn call_tool_shared(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: 
  }
 }
 
-fn respond(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, body: [u8]) -> str needs { std.sys.Fs, std.sys.Process } {
- let text = bytes_str(body)
+fn respond_text(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, text: str) -> str needs { std.sys.Fs, std.sys.Process } {
  let id = scan_id(text)
  let method = scan_after(text, "\"method\":\"") ?? ""
  if method == "initialize" {
-  let readme = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"iris\",\"version\":\"0.8.0\"}}}"
+  let readme = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"iris\",\"version\":\"0.9.0\"}}}"
   return readme
  }
  if method == "ping" {
@@ -333,6 +334,34 @@ fn respond(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, body
  "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
 }
 
+fn new_session(state: std.sync.Shared<std.sync.Mutex<State>>) -> str needs { std.sys.Clock } {
+ std.sync.Shared.with_mutex(state, { mut st =>
+  st.session_counter += 1u64
+  let id = "iris-${st.session_counter}-${std.sys.Clock.now()}"
+  st.sessions.push(id.clone())
+  id
+ })
+}
+
+fn session_known(state: std.sync.Shared<std.sync.Mutex<State>>, sid: str) -> bool {
+ std.sync.Shared.with_mutex(state, { st =>
+  let ok = false
+  for i in 0..st.sessions.len() {
+   if st.sessions[i] == sid { ok = true; break }
+  }
+  ok
+ })
+}
+
+fn session_drop(state: std.sync.Shared<std.sync.Mutex<State>>, sid: str) {
+ std.sync.Shared.with_mutex(state, { mut st =>
+  for i in 0..st.sessions.len() {
+   if st.sessions[i] == sid { st.sessions[i] = "".clone(); break }
+  }
+  ()
+ })
+}
+
 fn denied(req: http.Request, token: str) -> bool {
  if token.len() == 0 { return false }
  let auth = http.Request.header(req, "authorization") ?? ""
@@ -344,41 +373,71 @@ fn deny_response() -> http.Response {
  http.Response.text(401u16, "{\"error\":\"unauthorized\"}").with_content_type("application/json").with_header("WWW-Authenticate", "Bearer")
 }
 
-layer App.Mcp(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, token: str): http.Exchange needs { std.sys.Process, std.sys.Fs } {
+fn mcp_reply(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, token: str, req: http.Request) -> http.Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+ if denied(req, token) { return http.Outcome.Reply(deny_response()) }
+ let text = bytes_str(http.Request.body_bytes(req))
+ let method = scan_after(text, "\"method\":\"") ?? ""
+ let sid = http.Request.header(req, "mcp-session-id") ?? ""
+ if method == "initialize" {
+  let id = new_session(state)
+  let answer = respond_text(state, config_path, text)
+  return http.Outcome.Reply(http.Response.text(200u16, answer).with_content_type("application/json").with_header("Mcp-Session-Id", id))
+ }
+ if sid.len() > 0 {
+  if !session_known(state, sid) {
+   return http.Outcome.Reply(http.Response.text(404u16, "{\"error\":\"unknown session\"}").with_content_type("application/json"))
+  }
+ }
+ let answer = respond_text(state, config_path, text)
+ if answer.len() == 0 {
+  return http.Outcome.Reply(http.Response.empty(202u16))
+ }
+ let accept = http.Request.header(req, "accept") ?? ""
+ if std.text.contains(accept, "text/event-stream") && !std.text.contains(accept, "application/json") {
+ let fb = std.bytes.Bytes.new()
+ fb.push_str("event: message")
+ fb.push_byte(10)
+ fb.push_str("data: $answer")
+ fb.push_byte(10)
+ fb.push_byte(10)
+ let frame = bytes_str(fb.view_of())
+  return http.Outcome.Reply(http.Response.text(200u16, frame).with_content_type("text/event-stream"))
+ }
+ let resp = http.Response.text(200u16, answer).with_content_type("application/json")
+ if sid.len() > 0 { resp = resp.with_header("Mcp-Session-Id", sid.clone()) }
+ http.Outcome.Reply(resp)
+}
+
+layer App.Mcp(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, token: str): http.Exchange needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
 
  fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
   b.add_with_plan(http.Method.Post, "/mcp", 0u32, http.BodyPlan.Worker {})?
   b.add_with_plan(http.Method.Get, "/health", 1u32, http.BodyPlan.Discard)?
+  b.add_with_plan(http.Method.Delete, "/mcp", 2u32, http.BodyPlan.Discard)?
+  b.add_with_plan(http.Method.Get, "/mcp", 3u32, http.BodyPlan.Discard)?
  }
 
  fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
   if meta.route_id == 1u32 {
    return http.Outcome.Reply(http.Response.text(200u16, "{\"status\":\"ok\"}").with_content_type("application/json"))
   }
-  if denied(req, token) {
-   return http.Outcome.Reply(deny_response())
+  if meta.route_id == 3u32 {
+   return http.Outcome.Reply(http.Response.text(405u16, "{\"error\":\"no SSE stream on this endpoint\"}").with_content_type("application/json").with_header("Allow", "POST, DELETE"))
   }
-  let bytes = http.Request.body_bytes(req)
-  let answer = respond(state, config_path, bytes)
-  if answer.len() == 0 {
-   return http.Outcome.Reply(http.Response.empty(202u16))
+  if meta.route_id == 2u32 {
+   if denied(req, token) { return http.Outcome.Reply(deny_response()) }
+   let sid = http.Request.header(req, "mcp-session-id") ?? ""
+   if sid.len() > 0 { session_drop(state, sid) }
+   return http.Outcome.Reply(http.Response.empty(204u16))
   }
-  http.Outcome.Reply(http.Response.text(200u16, answer).with_content_type("application/json"))
+  mcp_reply(state, config_path, token, req)
  }
 }
 
-layer App.Worker(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, token: str): http.WorkerHandler needs { std.sys.Process, std.sys.Fs } {
+layer App.Worker(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, token: str): http.WorkerHandler needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
 
  fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
-  if denied(req, token) {
-   return http.Outcome.Reply(deny_response())
-  }
-  let bytes = http.Request.body_bytes(req)
-  let answer = respond(state, config_path, bytes)
-  if answer.len() == 0 {
-   return http.Outcome.Reply(http.Response.empty(202u16))
-  }
-  http.Outcome.Reply(http.Response.text(200u16, answer).with_content_type("application/json"))
+  mcp_reply(state, config_path, token, req)
  }
 }
 
@@ -403,7 +462,7 @@ fn listen_config(path: str) -> (u16, u32, str) needs { std.sys.Fs } {
 }
 
 pub fn main() {
- let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { slots: [], ready: false, timeout_ns: 30000000000u64 })
+ let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { slots: [], ready: false, timeout_ns: 30000000000u64, sessions: [], session_counter: 0u64 })
  let config_path: str = "iris.json"
  let port: u16 = 8796u16
  let addr: u32 = http.LOOPBACK
