@@ -296,7 +296,7 @@ curl -s http://127.0.0.1:8796/mcp -H <span class="p">'Content-Type: application/
           <li><b>Sessions in memory.</b> <code>initialize</code> returns <code>Mcp-Session-Id</code>; <code>DELETE /mcp</code> closes it; <code>GET /mcp</code> returns 405 (no server-pushed stream). Sessions are lost on restart.</li>
           <li><b>One call at a time per backend.</b> Calls to the same backend queue over its stdio stream; other backends and <code>tools/list</code> keep answering on the worker pool (hung backends are killed after <code>timeout_ms</code> and restarted).</li>
           <li><b>No name-collision handling</b> between backends.</li>
-          <li><b>One bearer token.</b> Auth is a single shared secret (<code>token</code>) on <code>/mcp</code>; no per-client or per-tool rules. <code>"bind": "any"</code> without a token is open.</li>
+          <li><b>Bearer tokens, per-token tool lists.</b> <code>token</code> gives full access; <code>tokens</code> entries add <code>allow</code>/<code>deny</code> patterns per client. No quotas, no audit log. <code>"bind": "any"</code> with no tokens is open.</li>
           <li><b>Pre-alpha Blood.</b> Pin the toolchain (0.0.26).</li>
         </ul>
       </div>

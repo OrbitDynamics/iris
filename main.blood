@@ -1,6 +1,6 @@
 namespace iris
 
-// v0.9.0 - MCP sessions: Mcp-Session-Id on initialize, DELETE closes, SSE-framed replies on request.
+// v0.10.0 - tenants: per-token tool allowlists ("tokens" in the config).
 
 // Iris: a small MCP host. It spawns stdio MCP backends and serves them through one HTTP endpoint.
 
@@ -13,12 +13,20 @@ pub struct BackendCfg {
 }
 
 @derive(std.Json)
+pub struct TokenCfg {
+ pub token: str
+ pub allow: Vec<str> = []
+ pub deny: Vec<str> = []
+}
+
+@derive(std.Json)
 pub struct Config {
  pub backends: Vec<BackendCfg>
  pub port: Option<u16> = .None
  pub bind: Option<str> = .None
  pub timeout_ms: Option<u64> = .None
  pub token: Option<str> = .None
+ pub tokens: Vec<TokenCfg> = []
 }
 
 struct BackendIo {
@@ -38,8 +46,17 @@ struct State {
  slots: Vec<Slot>
  ready: bool
  timeout_ns: u64
+ legacy_token: str
+ tenants: Vec<TokenCfg>
  sessions: Vec<str>
+ session_owner: Vec<str>
  session_counter: u64
+}
+
+struct Principal {
+ owner: str
+ allow: Vec<str>
+ deny: Vec<str>
 }
 
 enum LineRead {
@@ -64,6 +81,29 @@ fn contains_name(xs: [str], name: str) -> bool {
   if x == name { return true }
  }
  false
+}
+
+fn pattern_match(pat: str, name: str) -> bool {
+ if pat.len() == 0 { return false }
+ let last = pat[pat.len() - 1..pat.len()]
+ if last == "*" {
+  let prefix = pat[0..pat.len() - 1]
+  if name.len() < prefix.len() { return false }
+  return name[0..prefix.len()] == prefix
+ }
+ pat == name
+}
+
+fn tool_allowed(name: str, allow: [str], deny: [str]) -> bool {
+ let ok = allow.len() == 0
+ for p in allow {
+  if pattern_match(p, name) { ok = true; break }
+ }
+ if !ok { return false }
+ for p in deny {
+  if pattern_match(p, name) { return false }
+ }
+ true
 }
 
 fn scan_after(text: str, key: str) -> Option<str> {
@@ -217,6 +257,13 @@ fn init_into(path: str, mut st: State) -> bool needs { std.sys.Fs, std.sys.Proce
  let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
  let cfg = std.json.decode<Config>(text) catch { std.json.Bad { .. } => return false }
  st.timeout_ns = (cfg.timeout_ms ?? 30000u64) * 1000000u64
+ st.legacy_token = cfg.token ?? ""
+ let ntok = cfg.tokens.len()
+ let k: u64 = 0
+ while k < ntok {
+  st.tenants.push(cfg.tokens[k].clone())
+  k += 1
+ }
  loop {
   let c = cfg.backends.pop() catch { NotFound { .. } => break }
   if start_backend(c, st.timeout_ns) is .Some(b) {
@@ -250,13 +297,16 @@ fn restart_slot(mut st: State, idx: u64) -> bool needs { std.sys.Process } {
  false
 }
 
-fn tools_list(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, id: str) -> str needs { std.sys.Fs, std.sys.Process } {
+fn tools_list(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, id: str, allow: [str], deny: [str]) -> str needs { std.sys.Fs, std.sys.Process } {
  std.sync.Shared.with_mutex(state, { mut st =>
   ensure_ready(mut st, config_path)
   let all: Vec<str> = []
   for i in 0..st.slots.len() {
-   for t in st.slots[i].tools {
-    all.push(t.clone())
+   for j in 0..st.slots[i].tools.len() {
+    let nm = st.slots[i].names.get(j) ?? ""
+    if tool_allowed(nm, allow, deny) {
+     all.push(st.slots[i].tools[j].clone())
+    }
    }
   }
   let joined = std.text.join(all, ",")
@@ -264,7 +314,10 @@ fn tools_list(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, i
  })
 }
 
-fn call_tool_shared(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, name: str, text: str, id: str) -> str needs { std.sys.Fs, std.sys.Process } {
+fn call_tool_shared(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, name: str, text: str, id: str, allow: [str], deny: [str]) -> str needs { std.sys.Fs, std.sys.Process } {
+ if !tool_allowed(name, allow, deny) {
+  return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"unknown tool: $name\"}}"
+ }
  let found: Option<u64> = std.sync.Shared.with_mutex(state, { mut st =>
   ensure_ready(mut st, config_path)
   let out: Option<u64> = .None
@@ -314,93 +367,120 @@ fn call_tool_shared(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: 
  }
 }
 
-fn respond_text(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, text: str) -> str needs { std.sys.Fs, std.sys.Process } {
+fn respond_text(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, text: str, who: Principal) -> str needs { std.sys.Fs, std.sys.Process } {
  let id = scan_id(text)
  let method = scan_after(text, "\"method\":\"") ?? ""
  if method == "initialize" {
-  let readme = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"iris\",\"version\":\"0.9.0\"}}}"
+  let readme = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"iris\",\"version\":\"0.10.0\"}}}"
   return readme
  }
  if method == "ping" {
   return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}"
  }
  if method == "tools/list" {
-  return tools_list(state, config_path, id)
+  return tools_list(state, config_path, id, who.allow.view_of(), who.deny.view_of())
  }
  if method == "tools/call" {
   let name = scan_after(text, "\"name\":\"") ?? ""
-  return call_tool_shared(state, config_path, name, text, id)
+  return call_tool_shared(state, config_path, name, text, id, who.allow.view_of(), who.deny.view_of())
  }
  "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
 }
 
-fn new_session(state: std.sync.Shared<std.sync.Mutex<State>>) -> str needs { std.sys.Clock } {
+fn new_session(state: std.sync.Shared<std.sync.Mutex<State>>, owner: str) -> str needs { std.sys.Clock } {
  std.sync.Shared.with_mutex(state, { mut st =>
   st.session_counter += 1u64
   let id = "iris-${st.session_counter}-${std.sys.Clock.now()}"
   st.sessions.push(id.clone())
+  st.session_owner.push(owner.clone())
   id
  })
 }
 
-fn session_known(state: std.sync.Shared<std.sync.Mutex<State>>, sid: str) -> bool {
+fn session_known(state: std.sync.Shared<std.sync.Mutex<State>>, sid: str, owner: str) -> bool {
  std.sync.Shared.with_mutex(state, { st =>
   let ok = false
   for i in 0..st.sessions.len() {
-   if st.sessions[i] == sid { ok = true; break }
+   if st.sessions[i] == sid && st.session_owner[i] == owner { ok = true; break }
   }
   ok
  })
 }
 
-fn session_drop(state: std.sync.Shared<std.sync.Mutex<State>>, sid: str) {
+fn session_drop(state: std.sync.Shared<std.sync.Mutex<State>>, sid: str, owner: str) {
  std.sync.Shared.with_mutex(state, { mut st =>
   for i in 0..st.sessions.len() {
-   if st.sessions[i] == sid { st.sessions[i] = "".clone(); break }
+   if st.sessions[i] == sid && st.session_owner[i] == owner {
+    st.sessions[i] = "".clone()
+    st.session_owner[i] = "".clone()
+    break
+   }
   }
   ()
  })
 }
 
-fn denied(req: http.Request, token: str) -> bool {
- if token.len() == 0 { return false }
- let auth = http.Request.header(req, "authorization") ?? ""
- let want = "Bearer $token"
- auth != want
+fn principal_for(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, req: http.Request) -> Option<Principal> needs { std.sys.Fs, std.sys.Process } {
+ std.sync.Shared.with_mutex(state, { mut st =>
+  ensure_ready(mut st, config_path)
+  let out: Option<Principal> = .None
+  if st.legacy_token.len() == 0 && st.tenants.len() == 0 {
+   out = .Some(Principal { owner: "open".clone(), allow: [], deny: [] })
+  } else {
+   let auth = http.Request.header(req, "authorization") ?? ""
+   if auth.len() > 7 && auth[0..7] == "Bearer " {
+    let given = auth[7..].trim()
+    if st.legacy_token.len() > 0 && given == st.legacy_token {
+     out = .Some(Principal { owner: st.legacy_token.clone(), allow: [], deny: [] })
+    } else {
+     for i in 0..st.tenants.len() {
+      if st.tenants[i].token == given {
+       out = .Some(Principal { owner: given.clone(), allow: st.tenants[i].allow.clone(), deny: st.tenants[i].deny.clone() })
+       break
+      }
+     }
+    }
+   }
+  }
+  out
+ })
 }
 
 fn deny_response() -> http.Response {
  http.Response.text(401u16, "{\"error\":\"unauthorized\"}").with_content_type("application/json").with_header("WWW-Authenticate", "Bearer")
 }
 
-fn mcp_reply(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, token: str, req: http.Request) -> http.Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
- if denied(req, token) { return http.Outcome.Reply(deny_response()) }
+fn mcp_reply(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, req: http.Request) -> http.Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+ let who: Principal = match principal_for(state, config_path, req) {
+  .Some(p) => p
+  .None => return http.Outcome.Reply(deny_response())
+ }
  let text = bytes_str(http.Request.body_bytes(req))
  let method = scan_after(text, "\"method\":\"") ?? ""
  let sid = http.Request.header(req, "mcp-session-id") ?? ""
  if method == "initialize" {
-  let id = new_session(state)
-  let answer = respond_text(state, config_path, text)
+  let id = new_session(state, who.owner)
+  let answer = respond_text(state, config_path, text, who)
   return http.Outcome.Reply(http.Response.text(200u16, answer).with_content_type("application/json").with_header("Mcp-Session-Id", id))
  }
  if sid.len() > 0 {
-  if !session_known(state, sid) {
+  if !session_known(state, sid, who.owner) {
    return http.Outcome.Reply(http.Response.text(404u16, "{\"error\":\"unknown session\"}").with_content_type("application/json"))
   }
  }
- let answer = respond_text(state, config_path, text)
+ let answer = respond_text(state, config_path, text, who)
  if answer.len() == 0 {
   return http.Outcome.Reply(http.Response.empty(202u16))
  }
  let accept = http.Request.header(req, "accept") ?? ""
  if std.text.contains(accept, "text/event-stream") && !std.text.contains(accept, "application/json") {
- let fb = std.bytes.Bytes.new()
- fb.push_str("event: message")
- fb.push_byte(10)
- fb.push_str("data: $answer")
- fb.push_byte(10)
- fb.push_byte(10)
- let frame = bytes_str(fb.view_of())
+  let fb = std.bytes.Bytes.new()
+  fb.push_str("event: message")
+  fb.push_byte(10)
+  fb.push_str("data: $answer")
+  fb.push_byte(10)
+  fb.push_byte(10)
+  let frame = bytes_str(fb.view_of())
   return http.Outcome.Reply(http.Response.text(200u16, frame).with_content_type("text/event-stream"))
  }
  let resp = http.Response.text(200u16, answer).with_content_type("application/json")
@@ -408,7 +488,7 @@ fn mcp_reply(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, to
  http.Outcome.Reply(resp)
 }
 
-layer App.Mcp(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, token: str): http.Exchange needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+layer App.Mcp(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str): http.Exchange needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
 
  fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
   b.add_with_plan(http.Method.Post, "/mcp", 0u32, http.BodyPlan.Worker {})?
@@ -425,19 +505,22 @@ layer App.Mcp(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, t
    return http.Outcome.Reply(http.Response.text(405u16, "{\"error\":\"no SSE stream on this endpoint\"}").with_content_type("application/json").with_header("Allow", "POST, DELETE"))
   }
   if meta.route_id == 2u32 {
-   if denied(req, token) { return http.Outcome.Reply(deny_response()) }
+   let who: Principal = match principal_for(state, config_path, req) {
+    .Some(p) => p
+    .None => return http.Outcome.Reply(deny_response())
+   }
    let sid = http.Request.header(req, "mcp-session-id") ?? ""
-   if sid.len() > 0 { session_drop(state, sid) }
+   if sid.len() > 0 { session_drop(state, sid, who.owner) }
    return http.Outcome.Reply(http.Response.empty(204u16))
   }
-  mcp_reply(state, config_path, token, req)
+  mcp_reply(state, config_path, req)
  }
 }
 
-layer App.Worker(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, token: str): http.WorkerHandler needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+layer App.Worker(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str): http.WorkerHandler needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
 
  fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
-  mcp_reply(state, config_path, token, req)
+  mcp_reply(state, config_path, req)
  }
 }
 
@@ -447,8 +530,8 @@ fn close_state(move st: State) needs { std.sys.Process } {
  }
 }
 
-fn listen_config(path: str) -> (u16, u32, str) needs { std.sys.Fs } {
- let fallback = (8796u16, http.LOOPBACK, "")
+fn listen_config(path: str) -> (u16, u32) needs { std.sys.Fs } {
+ let fallback = (8796u16, http.LOOPBACK)
  let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return fallback, std.Malformed { .. } => return fallback }
  let cfg = std.json.decode<Config>(text) catch { std.json.Bad { .. } => return fallback }
  let port = cfg.port ?? 8796u16
@@ -457,23 +540,20 @@ fn listen_config(path: str) -> (u16, u32, str) needs { std.sys.Fs } {
  } else {
   http.LOOPBACK
  }
- let token = cfg.token ?? ""
- (port, addr, token)
+ (port, addr)
 }
 
 pub fn main() {
- let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { slots: [], ready: false, timeout_ns: 30000000000u64, sessions: [], session_counter: 0u64 })
+ let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { slots: [], ready: false, timeout_ns: 30000000000u64, legacy_token: "", tenants: [], sessions: [], session_owner: [], session_counter: 0u64 })
  let config_path: str = "iris.json"
  let port: u16 = 8796u16
  let addr: u32 = http.LOOPBACK
- let token: str = ""
  provide { std.sys.Host } {
   let args = std.os.args()
   if args.len() > 0 { config_path = args[0].clone() }
-  let (p, a, tk) = listen_config(config_path)
+  let (p, a) = listen_config(config_path)
   port = p
   addr = a
-  token = tk
  }
  provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
   let where = if addr == http.ANY_ADDR { "0.0.0.0" } else { "127.0.0.1" }
@@ -482,7 +562,7 @@ pub fn main() {
   match maybe_pool {
    .Some(pool) => {
     defer pool.release()
-    provide { App.Mcp(state, config_path, token), App.Worker(state, config_path, token), http.WorkerLane.FromPool(pool), http.SseHub.None, http.PipeLane.None, http.Ticker.None } {
+    provide { App.Mcp(state, config_path), App.Worker(state, config_path), http.WorkerLane.FromPool(pool), http.SseHub.None, http.PipeLane.None, http.Ticker.None } {
      scope {
       let t_pool = fork { pool.run() }
       http.serve_exchange(port, http.ServeOptions { addr: addr }) catch {
@@ -495,7 +575,7 @@ pub fn main() {
     }
    }
    .None => {
-    provide { App.Mcp(state, config_path, token), http.WorkerLane.None, http.SseHub.None, http.PipeLane.None, http.Ticker.None } {
+    provide { App.Mcp(state, config_path), http.WorkerLane.None, http.SseHub.None, http.PipeLane.None, http.Ticker.None } {
      http.serve_exchange(port, http.ServeOptions { addr: addr }) catch {
       std.sys.IoError { .. } => std.sys.Stdio.eprintln("iris: listen failed"),
       _ => std.sys.Stdio.eprintln("iris: route conflict"),

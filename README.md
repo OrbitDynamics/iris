@@ -84,9 +84,26 @@ cp iris.example.json iris.json
 | `port` | Optional, default `8796`. |
 | `bind` | Optional: `"loopback"` (default, `127.0.0.1`) or `"any"` (`0.0.0.0`). |
 | `timeout_ms` | Optional, default `30000`. If a tool call exceeds it, or the backend dies, that backend is restarted and the call returns an error. |
-| `token` | Optional. When set, every `/mcp` request must send `Authorization: Bearer <token>`. `/health` stays open. |
+| `token` | Optional. When set, every `/mcp` request must send an `Authorization: Bearer` header whose value is that token. `/health` stays open. |
+| `tokens` | Optional array of `{"token": "...", "allow": ["tv_*", ...], "deny": ["..."]}`. Each token only sees and calls the tools its patterns match (empty `allow` = all; `deny` wins). |
 
 The backends are started lazily on the first request (with the same timeout for the handshake), then kept alive. A tool name is routed back to the backend that declared it. If a backend stops answering or disappears, Iris restarts it and fails that one call.
+
+### Tenants
+
+One token per client, with only the tools it needs:
+
+```json
+{
+ "tokens": [
+  { "token": "tv-secret", "allow": ["tv_*"] },
+  { "token": "guest-secret", "allow": ["*"], "deny": ["echo", "house_*"] }
+ ],
+ "backends": [ { "name": "any", "argv": ["..."] } ]
+}
+```
+
+Patterns are exact names or prefixes ending in `*`. `allow` empty means all tools; `deny` wins over `allow`. `tools/list` returns only what the token may call, and `tools/call` on anything else answers the same `unknown tool` error as a missing one. Sessions opened with a token belong to it (another token using that `Mcp-Session-Id` gets `404`). The plain `token` field still works and grants full access.
 
 ### Point a client at it
 
@@ -124,13 +141,13 @@ Iris is deliberately small and honest about what it does not do yet:
 - **Sessions in memory.** `initialize` answers with an `Mcp-Session-Id`; later requests may echo it (unknown ids get `404`), and `DELETE /mcp` closes it. Sessions are not persisted: after a restart clients re-initialize. `GET /mcp` (server-initiated stream) returns `405`; `POST` replies are JSON, or a single SSE `message` event when the client accepts only `text/event-stream`.
 - **Per-backend queueing.** Calls to the same backend run one at a time over its stdio stream; different backends run in parallel on a small worker pool, so a slow tool does not block `tools/list` or other backends. A hung backend is killed after `timeout_ms` and restarted.
 - **No tool-name collision handling.** Backends' tool names are passed through as-is.
-- **Single bearer token.** Auth is one shared secret (`token` in the config) checked on `/mcp`; there is no per-client or per-tool authorization. `"bind": "any"` without a token exposes every tool to your network.
+- **Tokens, no quotas.** Auth is a shared `token` (full access) and/or `tokens` entries with per-token `allow`/`deny` tool patterns. There is no rate limit, no audit log, and tokens compare as plain strings. `"bind": "any"` with no tokens at all exposes every tool to your network.
 - **Pre-alpha Blood.** Pin the toolchain (0.0.26). Built on glibc 2.35+; rebuild on older distros or set `BLOOD_CPU=generic` for CPUs without AVX2.
 
 ## Roadmap
 
 - Backend supervision (restart on exit) and health reporting.
-- Request-body limits and optional auth for non-loopback binds.
+- Request-body limits.
 - Rewrite the hot parts of our own MCP servers in Blood (that's where the next 200 MB are).
 
 ## License
