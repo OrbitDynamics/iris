@@ -1,6 +1,6 @@
 namespace iris
 
-// v0.10.0 - tenants: per-token tool allowlists ("tokens" in the config).
+// v0.11.0 - per-token rate limit (rpm) on top of tenant allowlists.
 
 // Iris: a small MCP host. It spawns stdio MCP backends and serves them through one HTTP endpoint.
 
@@ -17,6 +17,7 @@ pub struct TokenCfg {
  pub token: str
  pub allow: Vec<str> = []
  pub deny: Vec<str> = []
+ pub rpm: u64 = 0
 }
 
 @derive(std.Json)
@@ -51,12 +52,20 @@ struct State {
  sessions: Vec<str>
  session_owner: Vec<str>
  session_counter: u64
+ limits: Vec<LimitRec>
 }
 
 struct Principal {
  owner: str
  allow: Vec<str>
  deny: Vec<str>
+ rpm: u64
+}
+
+struct LimitRec {
+ owner: str
+ window: u64
+ count: u64
 }
 
 enum LineRead {
@@ -371,7 +380,7 @@ fn respond_text(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str,
  let id = scan_id(text)
  let method = scan_after(text, "\"method\":\"") ?? ""
  if method == "initialize" {
-  let readme = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"iris\",\"version\":\"0.10.0\"}}}"
+  let readme = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"iris\",\"version\":\"0.11.0\"}}}"
   return readme
  }
  if method == "ping" {
@@ -420,22 +429,49 @@ fn session_drop(state: std.sync.Shared<std.sync.Mutex<State>>, sid: str, owner: 
  })
 }
 
+fn rate_ok(state: std.sync.Shared<std.sync.Mutex<State>>, owner: str, rpm: u64) -> bool needs { std.sys.Clock } {
+ std.sync.Shared.with_mutex(state, { mut st =>
+  let win = std.sys.Clock.now() / 60000000000u64
+  let ok = true
+  let found = false
+  for i in 0..st.limits.len() {
+   if st.limits[i].owner == owner {
+    found = true
+    if st.limits[i].window != win {
+     st.limits[i].window = win
+     st.limits[i].count = 0u64
+    }
+    if st.limits[i].count >= rpm {
+     ok = false
+    } else {
+     st.limits[i].count += 1u64
+    }
+    break
+   }
+  }
+  if !found {
+   st.limits.push(LimitRec { owner: owner.clone(), window: win, count: 1u64 })
+  }
+  ok
+ })
+}
+
 fn principal_for(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, req: http.Request) -> Option<Principal> needs { std.sys.Fs, std.sys.Process } {
  std.sync.Shared.with_mutex(state, { mut st =>
   ensure_ready(mut st, config_path)
   let out: Option<Principal> = .None
   if st.legacy_token.len() == 0 && st.tenants.len() == 0 {
-   out = .Some(Principal { owner: "open".clone(), allow: [], deny: [] })
+   out = .Some(Principal { owner: "open".clone(), allow: [], deny: [], rpm: 0u64 })
   } else {
    let auth = http.Request.header(req, "authorization") ?? ""
    if auth.len() > 7 && auth[0..7] == "Bearer " {
     let given = auth[7..].trim()
     if st.legacy_token.len() > 0 && given == st.legacy_token {
-     out = .Some(Principal { owner: st.legacy_token.clone(), allow: [], deny: [] })
+     out = .Some(Principal { owner: st.legacy_token.clone(), allow: [], deny: [], rpm: 0u64 })
     } else {
      for i in 0..st.tenants.len() {
       if st.tenants[i].token == given {
-       out = .Some(Principal { owner: given.clone(), allow: st.tenants[i].allow.clone(), deny: st.tenants[i].deny.clone() })
+       out = .Some(Principal { owner: given.clone(), allow: st.tenants[i].allow.clone(), deny: st.tenants[i].deny.clone(), rpm: st.tenants[i].rpm })
        break
       }
      }
@@ -454,6 +490,11 @@ fn mcp_reply(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, re
  let who: Principal = match principal_for(state, config_path, req) {
   .Some(p) => p
   .None => return http.Outcome.Reply(deny_response())
+ }
+ if who.rpm > 0u64 {
+  if !rate_ok(state, who.owner, who.rpm) {
+   return http.Outcome.Reply(http.Response.text(429u16, "{\"error\":\"rate limited\"}").with_content_type("application/json").with_header("Retry-After", "60"))
+  }
  }
  let text = bytes_str(http.Request.body_bytes(req))
  let method = scan_after(text, "\"method\":\"") ?? ""
@@ -544,7 +585,7 @@ fn listen_config(path: str) -> (u16, u32) needs { std.sys.Fs } {
 }
 
 pub fn main() {
- let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { slots: [], ready: false, timeout_ns: 30000000000u64, legacy_token: "", tenants: [], sessions: [], session_owner: [], session_counter: 0u64 })
+ let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { slots: [], ready: false, timeout_ns: 30000000000u64, legacy_token: "", tenants: [], sessions: [], session_owner: [], session_counter: 0u64, limits: [] })
  let config_path: str = "iris.json"
  let port: u16 = 8796u16
  let addr: u32 = http.LOOPBACK
