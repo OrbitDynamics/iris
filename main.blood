@@ -1,6 +1,6 @@
 namespace iris
 
-// v0.11.0 - per-token rate limit (rpm) on top of tenant allowlists.
+// v0.12.0 - audit line per tools/call on stderr (journal).
 
 // Iris: a small MCP host. It spawns stdio MCP backends and serves them through one HTTP endpoint.
 
@@ -28,6 +28,7 @@ pub struct Config {
  pub timeout_ms: Option<u64> = .None
  pub token: Option<str> = .None
  pub tokens: Vec<TokenCfg> = []
+ pub audit_log: Option<str> = .None
 }
 
 struct BackendIo {
@@ -53,6 +54,7 @@ struct State {
  session_owner: Vec<str>
  session_counter: u64
  limits: Vec<LimitRec>
+ audit_path: str
 }
 
 struct Principal {
@@ -267,6 +269,7 @@ fn init_into(path: str, mut st: State) -> bool needs { std.sys.Fs, std.sys.Proce
  let cfg = std.json.decode<Config>(text) catch { std.json.Bad { .. } => return false }
  st.timeout_ns = (cfg.timeout_ms ?? 30000u64) * 1000000u64
  st.legacy_token = cfg.token ?? ""
+ st.audit_path = cfg.audit_log ?? ""
  let ntok = cfg.tokens.len()
  let k: u64 = 0
  while k < ntok {
@@ -323,8 +326,20 @@ fn tools_list(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, i
  })
 }
 
-fn call_tool_shared(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, name: str, text: str, id: str, allow: [str], deny: [str]) -> str needs { std.sys.Fs, std.sys.Process } {
+fn audit(state: std.sync.Shared<std.sync.Mutex<State>>, line: str) needs { std.sys.Fs } {
+ let path = std.sync.Shared.with_mutex(state, { st => st.audit_path.clone() })
+ if path.len() == 0 { return }
+ let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append) catch { std.sys.IoError { .. } => return }
+ let b = std.bytes.Bytes.new()
+ b.push_str(line)
+ b.push_byte(10)
+ std.sys.Fs.write_all(fd, b.view_of()) catch { std.sys.IoError { .. } => () }
+ std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => () }
+}
+
+fn call_tool_shared(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str, name: str, text: str, id: str, allow: [str], deny: [str], owner: str) -> str needs { std.sys.Fs, std.sys.Process } {
  if !tool_allowed(name, allow, deny) {
+  audit(state, "owner=$owner tool=$name status=denied")
   return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"unknown tool: $name\"}}"
  }
  let found: Option<u64> = std.sync.Shared.with_mutex(state, { mut st =>
@@ -337,7 +352,8 @@ fn call_tool_shared(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: 
  })
  match found {
   .None => {
-   return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"unknown tool: $name\"}}"
+  audit(state, "owner=$owner tool=$name status=unknown")
+  return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"unknown tool: $name\"}}"
   }
   .Some(i) => {
    let io: std.sync.Shared<std.sync.Mutex<BackendIo>> = std.sync.Shared.with_mutex(state, { mut st => std.sync.Shared.share(st.slots[i].io) })
@@ -368,8 +384,10 @@ fn call_tool_shared(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: 
     .Timeout => { why = "timed out"; "" }
    }
    if answer.len() > 0 {
-    return answer
+   audit(state, "owner=$owner tool=$name status=ok")
+   return answer
    }
+   audit(state, "owner=$owner tool=$name status=error reason=$why")
    let _ = std.sync.Shared.with_mutex(state, { mut st => restart_slot(mut st, i) })
    return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"backend $why; restarted\"}}"
   }
@@ -380,7 +398,7 @@ fn respond_text(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str,
  let id = scan_id(text)
  let method = scan_after(text, "\"method\":\"") ?? ""
  if method == "initialize" {
-  let readme = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"iris\",\"version\":\"0.11.0\"}}}"
+  let readme = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"iris\",\"version\":\"0.12.0\"}}}"
   return readme
  }
  if method == "ping" {
@@ -391,7 +409,7 @@ fn respond_text(state: std.sync.Shared<std.sync.Mutex<State>>, config_path: str,
  }
  if method == "tools/call" {
   let name = scan_after(text, "\"name\":\"") ?? ""
-  return call_tool_shared(state, config_path, name, text, id, who.allow.view_of(), who.deny.view_of())
+  return call_tool_shared(state, config_path, name, text, id, who.allow.view_of(), who.deny.view_of(), who.owner)
  }
  "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"method not found\"}}"
 }
@@ -585,7 +603,7 @@ fn listen_config(path: str) -> (u16, u32) needs { std.sys.Fs } {
 }
 
 pub fn main() {
- let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { slots: [], ready: false, timeout_ns: 30000000000u64, legacy_token: "", tenants: [], sessions: [], session_owner: [], session_counter: 0u64, limits: [] })
+ let state: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State { slots: [], ready: false, timeout_ns: 30000000000u64, legacy_token: "", tenants: [], sessions: [], session_owner: [], session_counter: 0u64, limits: [], audit_path: "" })
  let config_path: str = "iris.json"
  let port: u16 = 8796u16
  let addr: u32 = http.LOOPBACK
